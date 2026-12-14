@@ -99,9 +99,13 @@ public class JdbcConnections {
     }
 
     public static String identifier(String value) {
-        if (value == null || !value.matches("[A-Za-z_][A-Za-z0-9_]{0,63}"))
+        if (!isIdentifier(value))
             throw new IllegalArgumentException("表名/字段名仅支持字母、数字和下划线，最长64字符");
         return value;
+    }
+
+    public static boolean isIdentifier(String value) {
+        return value != null && value.matches("[A-Za-z_][A-Za-z0-9_]{0,63}");
     }
 }
 

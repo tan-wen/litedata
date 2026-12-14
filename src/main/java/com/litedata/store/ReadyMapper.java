@@ -1,5 +1,6 @@
 package com.litedata.store;
 
+import com.litedata.quality.QualityRun;
 import java.time.LocalDateTime;
 import java.util.List;
 import org.apache.ibatis.annotations.*;
@@ -76,7 +77,11 @@ public interface ReadyMapper {
     @Insert("INSERT IGNORE INTO quality_alert(quality_run_id,severity,message) VALUES(#{run},#{severity},#{message})")
     void alert(@Param("run") long run, @Param("severity") String severity, @Param("message") String message);
 
-    record Alert(long id, long qualityRunId, long taskId, String taskName, String severity, String message) {}
+    record Alert(long id, long qualityRunId, long taskId, String taskName, String severity, String message) {
+        public String getRunStatusLabel() {
+            return QualityRun.statusLabel(severity);
+        }
+    }
     @Select("SELECT COUNT(*) FROM quality_alert")
     long alertCount();
 

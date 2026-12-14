@@ -109,15 +109,6 @@
               <input th:if="${resourceId != null}" type="hidden" th:field="*{watermarkColumn}">
               <div class="form-text">必须为有前导索引的非空 DATETIME/TIMESTAMP；不提供 CDC 语义。</div>
             </div>
-            <div class="md:col-6">
-              <label class="form-label" for="qualityTaskId">数据质量检查</label>
-              <select id="qualityTaskId" class="form-control" th:field="*{qualityTaskId}">
-                <option value="">不检查，成功同步后直接发布数据就绪事件</option>
-                <option th:each="quality : ${qualityChoices}" th:value="${quality.id}"
-                        th:text="${quality.name + ' · ' + quality.tableName}">订单质量 · ods_orders</option>
-              </select>
-              <div class="form-text">可选一个质量任务。质量任务须检查此同步任务的 ODS 目标，且时间字段只能使用本同步任务 Watermark 列；强规则失败或扫描错误会阻断数据就绪。</div>
-            </div>
             <div class="md:col-6" data-auto-target th:hidden="${resourceId != null or draft.targetMode != 'AUTO'}">
               <label class="form-label" for="autoTargetTable">自动生成的 ODS 表</label>
               <input id="autoTargetTable" class="form-control" name="targetTable" th:value="*{targetTable}"
@@ -135,8 +126,21 @@
                         th:text="${model.tableName + ' · ' + model.name}">ods_orders
                 </option>
               </select>
-              <input th:if="${resourceId != null}" type="hidden" name="targetTable" th:value="*{targetTable}">
+              <input th:if="${resourceId != null}" type="hidden" name="targetTable" th:value="*{targetTable}"
+                     data-fixed-target>
               <div class="form-text">适合已有复杂物理策略的目标表。</div>
+            </div>
+            <div class="md:col-6">
+              <label class="form-label" for="qualityTaskId">数据质量检查</label>
+              <select id="qualityTaskId" class="form-control" th:field="*{qualityTaskId}" data-quality-task
+                      aria-describedby="pipelineQualityStatus pipelineQualityHelp">
+                <option value="">不检查，成功同步后直接发布数据就绪事件</option>
+                <option th:each="quality : ${qualityChoices}" th:value="${quality.id}"
+                        th:attr="data-quality-table=${quality.tableName}"
+                        th:text="${quality.name + ' · ' + quality.tableName}">订单质量 · ods_orders</option>
+              </select>
+              <div id="pipelineQualityStatus" class="form-text" data-quality-status role="status" hidden></div>
+              <div id="pipelineQualityHelp" class="form-text">可选一个质量任务。质量任务须检查此同步任务的 ODS 目标，且时间字段只能使用本同步任务 Watermark 列；强规则失败或扫描错误会阻断数据就绪。</div>
             </div>
           </div>
         </div>

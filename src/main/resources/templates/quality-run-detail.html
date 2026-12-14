@@ -19,7 +19,7 @@
     <div class="card-body">
       <div class="row g-5">
         <div class="md:col-3">
-          <div class="fg-2 small">状态</div>
+          <div class="fg-2 small">质量运行状态</div>
           <span class="badge"
                 th:classappend="${run.status == 'PASSED' ? 'theme-success' : run.status == 'WARNING' ? 'theme-warning' : run.status == 'RUNNING' ? 'theme-info' : 'theme-danger'}"
                 th:text="${run.statusLabel}"></span></div>
@@ -33,11 +33,11 @@
         </div>
         <div class="col-12" th:if="${run.pipelineRunId != null and (run.status == 'WARNING' or run.status == 'FAILED' or run.status == 'ERROR')}">
           <p class="alert mb-0" th:classappend="${run.status == 'WARNING' ? 'theme-warning' : 'theme-danger'}"
-             th:text="${run.status == 'WARNING' ? '弱规则出现异常：已记录结果并允许数据就绪事件继续投递。' : '质量门禁未放行：不会投递数据就绪事件，加工任务不会启动。'}"></p>
+             th:text="${run.status == 'WARNING' ? '本次质量检查有警告，仍会发布数据就绪事件。' : '本次质量检查未放行，已阻止发布数据就绪事件。'}"></p>
         </div>
         <div class="col-12" th:if="${run.pipelineRunId == null and (run.status == 'WARNING' or run.status == 'FAILED' or run.status == 'ERROR')}">
           <p class="alert mb-0" th:classappend="${run.status == 'WARNING' ? 'theme-warning' : 'theme-danger'}"
-             th:text="${run.status == 'WARNING' ? '扫描发现弱规则异常，结果已记录并产生站内告警。' : '扫描未通过或执行出错，结果已记录并产生站内告警。'}"></p>
+             th:text="${run.status == 'WARNING' ? '本次质量检查有警告，已产生站内告警。' : '扫描未通过或执行出错，已产生站内告警。'}"></p>
         </div>
         <div class="md:col-3">
           <div class="fg-2 small">开始时间</div>
@@ -64,10 +64,10 @@
           <tr>
             <th>规则</th>
             <th>类型</th>
-            <th>级别</th>
+            <th>规则严重级别</th>
             <th>检测行数</th>
             <th>异常数 / 比例</th>
-            <th>状态</th>
+            <th>规则状态</th>
             <th>说明</th>
           </tr>
           </thead>
@@ -76,7 +76,7 @@
             <td th:text="${result.name}"></td>
             <td th:text="${result.type.label}"></td>
             <td><span class="badge" th:classappend="${result.severity == 'CRITICAL' ? 'theme-danger' : 'theme-warning'}"
-                      th:text="${result.severity}"></span></td>
+                      th:text="${result.severity == 'CRITICAL' ? '严重' : '警告'}"></span></td>
             <td th:text="${result.totalCount}"></td>
             <td th:text="${result.anomalyCount + ' / ' + result.anomalyPercent + '%'}"></td>
             <td><span class="badge"

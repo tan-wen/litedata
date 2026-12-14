@@ -15,6 +15,22 @@
         });
         return;
     }
+    const scanMode = form.querySelector('#scanMode');
+    const windowFields = form.querySelector('[data-quality-window-fields]');
+    const windowInputs = windowFields.querySelectorAll('input');
+    const savedWindowHours = form.querySelector('#savedWindowHours');
+    const refreshScanMode = () => {
+        const incremental = scanMode.value === 'INCREMENTAL';
+        windowFields.hidden = !incremental;
+        windowInputs.forEach(input => {
+            input.disabled = !incremental;
+            input.required = incremental;
+        });
+        savedWindowHours.disabled = incremental;
+    };
+    scanMode.addEventListener('change', refreshScanMode);
+    refreshScanMode();
+
     const rules = form.querySelector('[data-quality-rules]');
     const template = document.getElementById('quality-rule-template');
     const add = form.querySelector('[data-quality-add-rule]');
@@ -41,6 +57,8 @@
     };
     const twoParameters = new Set(['RANGE', 'LENGTH', 'ROW_COUNT', 'SUM_RANGE', 'AVG_RANGE']);
     const oneParameter = new Set(['REGEX', 'ENUM', 'FRESHNESS', 'COMPARE_COLUMNS', 'ROW_COUNT_CHANGE', 'CUSTOM_SQL']);
+    const noColumns = new Set(['ROW_COUNT', 'ROW_COUNT_CHANGE', 'CUSTOM_SQL']);
+    const multiColumns = new Set(['NOT_NULL', 'NOT_BLANK', 'UNIQUE']);
     const setVisible = (field, visible) => {
         if (field) field.closest('.md\\:col-3')?.classList.toggle('d-none', !visible);
     };
@@ -52,6 +70,7 @@
         if (hint) hint.textContent = optionHint || hints[value] || '选择规则类型后查看参数要求。';
         setVisible(rule.querySelector('[data-quality-param="one"]'), twoParameters.has(value) || oneParameter.has(value));
         setVisible(rule.querySelector('[data-quality-param="two"]'), twoParameters.has(value));
+        setVisible(rule.querySelector('[data-quality-picker="columns"]'), !noColumns.has(value));
         setVisible(rule.querySelector('[data-quality-reference="table"]'), value === 'REFERENCE');
         setVisible(rule.querySelector('[data-quality-reference="column"]'), value === 'REFERENCE');
     };
@@ -67,7 +86,7 @@
                 const match = field.name.match(/^rules\[\d+\]\.(.+)$/);
                 if (match) field.name = `rules[${index}].${match[1]}`;
             });
-            rule.querySelectorAll('input, select, textarea').forEach(field => {
+            rule.querySelectorAll('input[name], select[name], textarea[name]').forEach(field => {
                 field.id = `quality-rule-${index}-${field.name.split('.').at(-1)}`;
                 const label = field.parentElement?.querySelector('label');
                 if (label) label.htmlFor = field.id;
@@ -77,6 +96,258 @@
         if (empty) empty.classList.toggle('d-none', items.length > 0);
         if (add) add.disabled = items.length >= 30;
     };
+
+    const source = form.querySelector('#sourceId');
+    const table = form.querySelector('#tableName');
+    const time = form.querySelector('#timeColumn');
+    const pickers = new WeakMap();
+    const columnRequests = new Map();
+    const bootstrapReady = import('../vendor/bootstrap/bootstrap.bundle.min.js');
+    let tableRequest;
+    const ruleType = rule => rule.querySelector('[data-quality-type]').value;
+
+    const createFieldCombobox = (select, values, setValues) => {
+        const wrapper = document.createElement('div');
+        wrapper.className = 'position-relative';
+        wrapper.innerHTML = `
+            <button type="button" class="form-control form-control-caret combobox-toggle pe-5"
+                    data-bs-toggle="combobox" data-bs-multiple="true" data-bs-placeholder="请选择字段"
+                    aria-haspopup="listbox" aria-expanded="false">
+                <span class="combobox-value d-block text-truncate"></span>
+            </button>
+            <div class="menu w-100" role="listbox" aria-multiselectable="true"></div>`;
+        select.after(wrapper);
+        const [button, menu] = wrapper.children;
+        const summary = button.firstElementChild;
+        let instance;
+        let renderedNames, renderedExtras;
+        let summaryText;
+        bootstrapReady.then(({Combobox}) => {
+            if (!wrapper.isConnected) return;
+            instance = Combobox.getOrCreateInstance(button);
+            summary.textContent = summaryText;
+        });
+        button.addEventListener('change.bs.combobox', ({item}) => {
+            const chosen = values();
+            const value = item.dataset.bsValue;
+            setValues(item.classList.contains('selected') ? [...chosen, value] : chosen.filter(name => name !== value));
+        });
+
+        return {
+            button,
+            render(inputId, label, visible, names, chosen, limit) {
+                if (!visible) {
+                    instance?.hide();
+                    wrapper.classList.add('d-none');
+                    return;
+                }
+                wrapper.classList.remove('d-none');
+                button.id = inputId + '-multiselect';
+                summary.id = button.id + '-value';
+                menu.id = button.id + '-menu';
+                label.id = inputId + '-label';
+                button.setAttribute('aria-controls', menu.id);
+                button.setAttribute('aria-labelledby', label.id + ' ' + summary.id);
+                menu.setAttribute('aria-labelledby', label.id);
+                const extras = chosen.filter(name => !names.includes(name));
+                const extraValues = extras.join(',');
+                if (names !== renderedNames || extraValues !== renderedExtras) {
+                    renderedNames = names;
+                    renderedExtras = extraValues;
+                    const options = new Set([...names, ...extras]);
+                    menu.replaceChildren(...Array.from(options, name => {
+                        const option = document.createElement('button');
+                        option.type = 'button';
+                        option.className = 'menu-item';
+                        option.dataset.bsValue = name;
+                        option.setAttribute('role', 'option');
+                        option.textContent = name;
+                        const check = document.createElement('span');
+                        check.className = 'menu-item-check';
+                        check.setAttribute('aria-hidden', 'true');
+                        check.textContent = '✓';
+                        option.append(check);
+                        return option;
+                    }));
+                }
+                for (const option of menu.children) {
+                    const selected = chosen.includes(option.dataset.bsValue);
+                    option.classList.toggle('selected', selected);
+                    if (option.getAttribute('aria-selected') !== String(selected))
+                        option.setAttribute('aria-selected', String(selected));
+                    const disabled = !selected && chosen.length >= limit;
+                    if (option.disabled !== disabled) option.disabled = disabled;
+                }
+                const showCount = limit !== 2 && chosen.length > 1;
+                summaryText = showCount ? '已选 ' + chosen.length + ' 个字段' : chosen.join(' → ') || button.dataset.bsPlaceholder;
+                summary.textContent = summaryText;
+                summary.classList.toggle('combobox-placeholder', !chosen.length);
+                button.title = chosen.join('、');
+            },
+            dispose() {
+                instance?.dispose();
+            }
+        };
+    };
+
+    const createPicker = input => {
+        const kind = input.dataset.qualityPicker;
+        const noun = kind.endsWith('table') ? '表' : '字段';
+        const label = input.parentElement.querySelector('label');
+        const select = document.createElement('select');
+        select.className = 'form-control';
+        const toggle = document.createElement('button');
+        toggle.type = 'button';
+        toggle.className = 'btn-link theme-primary btn-sm px-0';
+        const status = document.createElement('div');
+        status.className = 'form-text';
+        status.setAttribute('role', 'status');
+        input.after(select, toggle, status);
+
+        let names = [];
+        let request;
+        let manual = false;
+        let combobox;
+        let renderedNames, renderedValue, renderedLimit, renderedChoice;
+        const limit = () => {
+            if (kind !== 'columns') return 1;
+            const type = ruleType(input.closest('[data-quality-rule]'));
+            if (type === 'COMPARE_COLUMNS') return 2;
+            return multiColumns.has(type) ? 10 : 1;
+        };
+        const values = () => (limit() === 1 ? [input.value] : input.value.split(','))
+            .map(value => value.trim()).filter(Boolean);
+        const setValues = chosen => {
+            input.value = chosen.join(',');
+            input.dispatchEvent(new Event('change', {bubbles: true}));
+        };
+        const render = () => {
+            const choose = names.length > 0 && !manual;
+            const count = limit();
+            const showMulti = choose && count > 1;
+            const showSingle = choose && !showMulti;
+            const chosen = values();
+            const savedValue = input.value;
+            select.id = input.id + '-options';
+            // Keep the bound input as the single submitted value in either mode.
+            input.type = choose ? 'hidden' : 'text';
+            input.value = savedValue;
+            if (showMulti && !combobox) combobox = createFieldCombobox(select, values, setValues);
+            combobox?.render(input.id, label, showMulti, names, chosen, count);
+            label.htmlFor = showMulti ? combobox.button.id : showSingle ? select.id : input.id;
+            select.required = showSingle && input.required;
+            select.disabled = !showSingle || input.disabled;
+            if (names === renderedNames && savedValue === renderedValue && count === renderedLimit && choose === renderedChoice)
+                return;
+            renderedNames = names;
+            renderedValue = savedValue;
+            renderedLimit = count;
+            renderedChoice = choose;
+            select.classList.toggle('d-none', !showSingle);
+            if (showSingle) {
+                select.replaceChildren(new Option('请选择' + noun, ''));
+                names.forEach(name => select.add(new Option(name, name)));
+                if (chosen.length) {
+                    if (!names.includes(chosen[0])) select.add(new Option(chosen[0], chosen[0]));
+                    select.value = chosen[0];
+                }
+            }
+            toggle.classList.toggle('d-none', !names.length);
+            toggle.textContent = choose ? '手动填写' : '从列表选择';
+            toggle.setAttribute('aria-label', toggle.textContent + label.textContent);
+        };
+
+        input.addEventListener('input', () => { manual = true; });
+        input.addEventListener('change', render);
+        select.addEventListener('change', () => {
+            setValues(select.value ? [select.value] : []);
+        });
+        toggle.addEventListener('click', () => {
+            manual = !manual;
+            render();
+            (manual ? input : limit() > 1 ? combobox.button : select).focus();
+        });
+        return {
+            dispose() {
+                combobox?.dispose();
+            },
+            reset() {
+                input.value = '';
+                manual = false;
+            },
+            show(nextRequest) {
+                if (request === nextRequest) {
+                    render();
+                    return;
+                }
+                request = nextRequest;
+                names = [];
+                status.textContent = request ? '正在加载' + noun + '…' : '';
+                render();
+                nextRequest?.then(result => {
+                    if (request !== nextRequest || !input.isConnected) return;
+                    names = result || [];
+                    status.textContent = result === null ? noun + '列表加载失败，可手动填写。'
+                        : result.length ? '' : '没有可选' + noun + '，可手动填写。';
+                    render();
+                });
+            }
+        };
+    };
+
+    const picker = input => {
+        if (!pickers.has(input)) pickers.set(input, createPicker(input));
+        return pickers.get(input);
+    };
+    const fetchNames = async tableName => {
+        const url = new URL(form.dataset.qualitySchemaUrl, window.location.href);
+        if (source.value) url.searchParams.set('sourceId', source.value);
+        if (tableName) url.searchParams.set('table', tableName);
+        try {
+            const names = await window.platformFeedback.json(url, {headers: {Accept: 'application/json'}});
+            return Array.isArray(names) ? names : null;
+        } catch {
+            return null;
+        }
+    };
+    const columnsFor = input => {
+        const name = input.value.trim();
+        if (!name) return undefined;
+        if (!columnRequests.has(name)) columnRequests.set(name, fetchNames(name));
+        return columnRequests.get(name);
+    };
+    const refreshPickers = () => {
+        picker(table).show(tableRequest);
+        const columns = columnsFor(table);
+        picker(time).show(columns);
+        rules.querySelectorAll('[data-quality-rule]').forEach(rule => {
+            const type = ruleType(rule);
+            const fields = rule.querySelector('[data-quality-picker="columns"]');
+            const refTable = rule.querySelector('[data-quality-picker="reference-table"]');
+            const refColumn = rule.querySelector('[data-quality-picker="reference-column"]');
+            picker(fields).show(noColumns.has(type) ? undefined : columns);
+            picker(refTable).show(type === 'REFERENCE' ? tableRequest : undefined);
+            picker(refColumn).show(type === 'REFERENCE' ? columnsFor(refTable) : undefined);
+        });
+    };
+
+    form.addEventListener('change', event => {
+        const input = event.target;
+        if (input === source) {
+            form.querySelectorAll('[data-quality-picker]').forEach(field => picker(field).reset());
+            columnRequests.clear();
+            tableRequest = fetchNames();
+        } else if (input === table) {
+            picker(time).reset();
+            rules.querySelectorAll('[data-quality-picker="columns"]').forEach(field => picker(field).reset());
+        } else if (input.matches('[data-quality-picker="reference-table"]')) {
+            picker(input.closest('[data-quality-rule]').querySelector('[data-quality-picker="reference-column"]')).reset();
+        } else if (input !== scanMode && !input.matches('[data-quality-type]')) {
+            return;
+        }
+        refreshPickers();
+    });
+
     add?.addEventListener('click', () => {
         if (!template || rules.querySelectorAll('[data-quality-rule]').length >= 30) return;
         rules.append(template.content.cloneNode(true));
@@ -84,16 +355,22 @@
         const severity = rules.querySelector('[data-quality-rule]:last-of-type [data-quality-field="severity"]');
         if (severity) severity.value = 'CRITICAL';
         reindex();
+        refreshPickers();
         rules.querySelector('[data-quality-rule]:last-of-type input')?.focus();
     });
     rules.addEventListener('click', event => {
         const button = event.target.closest('[data-quality-remove]');
         if (!button) return;
-        button.closest('[data-quality-rule]')?.remove();
+        const rule = button.closest('[data-quality-rule]');
+        picker(rule.querySelector('[data-quality-picker="columns"]')).dispose();
+        rule.remove();
         reindex();
+        refreshPickers();
     });
     rules.addEventListener('change', event => {
         if (event.target.matches('[data-quality-type]')) refreshRule(event.target.closest('[data-quality-rule]'));
     });
     reindex();
+    tableRequest = fetchNames();
+    refreshPickers();
 })();

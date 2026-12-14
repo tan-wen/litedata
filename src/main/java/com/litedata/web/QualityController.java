@@ -1,14 +1,19 @@
 package com.litedata.web;
 
+import com.litedata.data.DatabaseType;
 import com.litedata.quality.*;
 import com.litedata.store.PlatformMapper;
 import jakarta.servlet.http.HttpServletRequest;
 
 import java.security.Principal;
+import java.sql.SQLException;
 import java.util.*;
+import org.springframework.http.CacheControl;
+import org.springframework.http.ResponseEntity;
 
 import org.springframework.stereotype.Controller;
 import org.springframework.ui.Model;
+import org.springframework.util.StringUtils;
 import org.springframework.validation.BindingResult;
 import org.springframework.web.bind.WebDataBinder;
 import org.springframework.web.bind.annotation.*;
@@ -20,12 +25,17 @@ public class QualityController {
     public record SourceOption(Long id, String name) {
     }
 
+    private static final String FULL_SCAN = "FULL";
+    private static final String INCREMENTAL_SCAN = "INCREMENTAL";
+
     private final QualityService quality;
     private final PlatformMapper platform;
+    private final QualityScanner scanner;
 
-    public QualityController(QualityService quality, PlatformMapper platform) {
+    public QualityController(QualityService quality, PlatformMapper platform, QualityScanner scanner) {
         this.quality = quality;
         this.platform = platform;
+        this.scanner = scanner;
     }
 
     @ModelAttribute("activeNav")
@@ -75,12 +85,26 @@ public class QualityController {
     String create(Model m) {
         var t = new QualityTask();
         t.getRules().add(new QualityRule());
-        return form(m, t, null);
+        return form(m, t, null, false);
     }
 
     @GetMapping("/{id}/edit")
     String edit(@PathVariable long id, Model m) {
-        return form(m, quality.require(id), id);
+        var task = quality.require(id);
+        return form(m, task, id, StringUtils.hasText(task.getTimeColumn()));
+    }
+
+    @GetMapping("/schema")
+    @ResponseBody
+    ResponseEntity<List<String>> schema(@RequestParam(required = false) Long sourceId,
+                                        @RequestParam(required = false) String table) {
+        try {
+            return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(scanner.schemaNames(sourceId, table));
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.badRequest().build();
+        } catch (SQLException e) {
+            return ResponseEntity.status(503).build();
+        }
     }
 
     @GetMapping("/{id}")
@@ -103,17 +127,30 @@ public class QualityController {
     }
 
     @PostMapping
-    String create(@ModelAttribute("draft") QualityTask draft, BindingResult errors, Model m, Principal p, RedirectAttributes r) {
-        return save(null, draft, errors, m, p, r);
+    String create(@ModelAttribute("draft") QualityTask draft, BindingResult errors,
+                  @RequestParam Map<String, String> params, Model m, Principal p, RedirectAttributes r) {
+        return save(null, draft, errors, params, m, p, r);
     }
 
     @PostMapping("/{id}")
-    String update(@PathVariable long id, @ModelAttribute("draft") QualityTask draft, BindingResult errors, Model m, Principal p, RedirectAttributes r) {
-        return save(id, draft, errors, m, p, r);
+    String update(@PathVariable long id, @ModelAttribute("draft") QualityTask draft, BindingResult errors,
+                  @RequestParam Map<String, String> params, Model m, Principal p, RedirectAttributes r) {
+        return save(id, draft, errors, params, m, p, r);
     }
 
-    private String save(Long id, QualityTask draft, BindingResult errors, Model m, Principal p, RedirectAttributes r) {
+    private String save(Long id, QualityTask draft, BindingResult errors, Map<String, String> params,
+                        Model m, Principal p, RedirectAttributes r) {
+        String scanMode = params.get("scanMode");
+        boolean incremental = scanMode == null ? StringUtils.hasText(draft.getTimeColumn()) : INCREMENTAL_SCAN.equals(scanMode);
         try {
+            if (FULL_SCAN.equals(scanMode)) {
+                draft.setTimeColumn("");
+            } else if (INCREMENTAL_SCAN.equals(scanMode)) {
+                if (!StringUtils.hasText(draft.getTimeColumn()) || !StringUtils.hasText(params.get("windowHours")))
+                    throw new IllegalArgumentException("增量扫描必须填写时间字段和窗口小时");
+            } else if (scanMode != null) {
+                throw new IllegalArgumentException("请选择有效的扫描方式");
+            }
             if (errors.hasErrors())
                 throw new IllegalArgumentException("表单格式有误，请检查规则类型、数值、数据源和字段配置");
             quality.save(id, draft, p.getName());
@@ -121,11 +158,10 @@ public class QualityController {
             return "redirect:/quality";
         } catch (IllegalArgumentException e) {
             m.addAttribute("error", e.getMessage());
-            return form(m, draft, id);
         } catch (org.springframework.dao.DuplicateKeyException e) {
             m.addAttribute("error", "质量任务名称已存在（含已删除任务），请使用其他名称");
-            return form(m, draft, id);
         }
+        return form(m, draft, id, incremental);
     }
 
     @PostMapping("/{id}/run")
@@ -154,11 +190,14 @@ public class QualityController {
         return "redirect:/quality";
     }
 
-    private String form(Model m, QualityTask draft, Long id) {
+    private String form(Model m, QualityTask draft, Long id, boolean incremental) {
         m.addAttribute("draft", draft);
         m.addAttribute("taskId", id);
+        m.addAttribute("incrementalScan", incremental);
         m.addAttribute("ruleTypes", RuleType.values());
-        m.addAttribute("sources", platform.sources().stream().map(s -> new SourceOption(s.getId(), s.getName())).toList());
+        m.addAttribute("sources", platform.sources().stream()
+            .filter(s -> s.getDatabaseType() == DatabaseType.MYSQL)
+            .map(s -> new SourceOption(s.getId(), s.getName())).toList());
         return "quality-form";
     }
 }

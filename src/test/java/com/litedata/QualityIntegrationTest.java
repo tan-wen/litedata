@@ -5,6 +5,7 @@ import static org.springframework.security.test.web.servlet.request.SecurityMock
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
+import com.litedata.data.SourceService;
 import com.litedata.quality.*;
 import com.litedata.store.QualityMapper;
 
@@ -25,6 +26,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.testcontainers.junit.jupiter.*;
 import org.testcontainers.mysql.MySQLContainer;
 
@@ -63,6 +65,8 @@ class QualityIntegrationTest {
     @Autowired
     QualityService service;
     @Autowired
+    SourceService sources;
+    @Autowired
     QualityMapper mapper;
     @Autowired
     Flyway flyway;
@@ -82,6 +86,41 @@ class QualityIntegrationTest {
         jdbc.update("INSERT INTO quality_window VALUES(?)", now().minusHours(2));
         jdbc.update("INSERT INTO quality_window VALUES(?)", now().minusMinutes(30));
         jdbc.update("INSERT INTO quality_window VALUES(?)", now().plusHours(2));
+    }
+
+    @Test
+    void listsQualityTablesAndColumnsForWarehouseAndRegisteredMysql() throws Exception {
+        sources.create("质量 MySQL", MYSQL.getJdbcUrl(), MYSQL.getUsername(), MYSQL.getPassword());
+        sources.create("非质量数据源", "jdbc:postgresql://localhost:5432/platform", "platform", "");
+        String sourceId = jdbc.queryForObject("SELECT id FROM data_source WHERE name = ?", Long.class, "质量 MySQL").toString();
+        String pgId = jdbc.queryForObject("SELECT id FROM data_source WHERE name = ?", Long.class, "非质量数据源").toString();
+        var developer = user("dev").roles("DEVELOPER");
+        for (String id : List.of("", sourceId)) {
+            mvc.perform(get("/quality/schema").param("sourceId", id).with(developer))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$", org.hamcrest.Matchers.hasItems("quality_fixture", "quality_reference")));
+            mvc.perform(get("/quality/schema").param("sourceId", id).param("table", "quality_fixture").with(developer))
+                .andExpect(status().isOk())
+                .andExpect(content().json("""
+                    ["id","code","amount","note","category","ref_id","occurred_at","ends_at"]
+                    """));
+        }
+        mvc.perform(get("/quality/schema").param("sourceId", pgId).with(developer)).andExpect(status().isBadRequest());
+        mvc.perform(get("/quality/schema").param("table", "warehouse.quality_fixture").with(developer)).andExpect(status().isBadRequest());
+        mvc.perform(get("/quality/schema").param("table", "missing_quality_table").with(developer)).andExpect(status().isServiceUnavailable())
+            .andExpect(content().string(""));
+        mvc.perform(get("/quality/schema").with(user("viewer").roles("VIEWER"))).andExpect(status().isForbidden());
+
+        var draft = task("cascade-form", List.of(rule("nonnull", RuleType.NOT_NULL, "id,code", "", "")));
+        draft.setSourceId(Long.valueOf(sourceId));
+        long id = service.save(null, draft, "dev");
+        for (String path : List.of("/quality/new", "/quality/" + id + "/edit")) {
+            String html = mvc.perform(get(path).with(developer)).andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+            assertThat(html).contains("data-quality-schema-url=\"/quality/schema\"", "任一项超限即触发，任一项为 0 即要求零异常",
+                "质量 MySQL").doesNotContain("非质量数据源");
+            if (path.endsWith("/edit")) assertThat(html).contains("value=\"quality_fixture\"", "value=\"id,code\"");
+        }
     }
 
     @Test
@@ -123,6 +162,42 @@ class QualityIntegrationTest {
     }
 
     @Test
+    void selectsAndPersistsScanModeFromQualityForm() throws Exception {
+        mvc.perform(get("/quality/new").with(user("dev").roles("DEVELOPER")))
+            .andExpect(status().isOk()).andExpect(model().attribute("incrementalScan", false));
+
+        String requiredFields = "增量扫描必须填写时间字段和窗口小时";
+        mvc.perform(scanModeForm("/quality", "INCREMENTAL").param("timeColumn", "  ").param("windowHours", "48"))
+            .andExpect(status().isOk()).andExpect(model().attribute("incrementalScan", true))
+            .andExpect(model().attribute("error", requiredFields));
+        mvc.perform(scanModeForm("/quality", "INCREMENTAL").param("timeColumn", "occurred_at"))
+            .andExpect(status().isOk()).andExpect(model().attribute("incrementalScan", true))
+            .andExpect(model().attribute("error", requiredFields));
+
+        mvc.perform(scanModeForm("/quality", "INCREMENTAL").param("timeColumn", "occurred_at").param("windowHours", "48"))
+            .andExpect(redirectedUrl("/quality"));
+        long id = jdbc.queryForObject("SELECT id FROM quality_task WHERE name = ?", Long.class, "scan mode");
+        var task = service.require(id);
+        assertThat(task.getTimeColumn()).isEqualTo("occurred_at");
+        assertThat(task.getWindowHours()).isEqualTo(48);
+
+        String editPath = "/quality/" + id + "/edit";
+        String editHtml = mvc.perform(get(editPath).with(user("dev").roles("DEVELOPER")))
+            .andExpect(status().isOk()).andExpect(model().attribute("incrementalScan", true))
+            .andReturn().getResponse().getContentAsString();
+        writePreview("edit-form.html", editHtml);
+
+        mvc.perform(scanModeForm("/quality/" + id, "FULL").param("version", Integer.toString(task.getVersion()))
+                .param("timeColumn", "occurred_at").param("windowHours", "48"))
+            .andExpect(redirectedUrl("/quality"));
+        var fullScan = service.require(id);
+        assertThat(fullScan.getTimeColumn()).isEmpty();
+        assertThat(fullScan.getWindowHours()).isEqualTo(48);
+        mvc.perform(get(editPath).with(user("dev").roles("DEVELOPER")))
+            .andExpect(status().isOk()).andExpect(model().attribute("incrementalScan", false));
+    }
+
+    @Test
     void executesAllMysqlCompatibleRulesAndPreservesSafeErrors() throws Exception {
         List<QualityRule> rules = new ArrayList<>(List.of(
             rule("not-null", RuleType.NOT_NULL, "code", "", ""), rule("not-blank", RuleType.NOT_BLANK, "code", "", ""),
@@ -155,9 +230,25 @@ class QualityIntegrationTest {
         var error = mapper.results(invalidRun).getFirst();
         assertThat(error.getStatus()).isEqualTo("ERROR");
         assertThat(error.getMessage()).doesNotContain("password", "jdbc", "missing_column");
-        writePreview("form.html", mvc.perform(get("/quality/new").with(user("dev").roles("DEVELOPER"))).andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
-        writePreview("detail.html", mvc.perform(get("/quality/" + id).with(user("dev").roles("DEVELOPER"))).andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
-        writePreview("run.html", mvc.perform(get("/quality/runs/" + run2).with(user("dev").roles("DEVELOPER"))).andExpect(status().isOk()).andExpect(content().contentTypeCompatibleWith("text/html")).andReturn().getResponse().getContentAsString());
+        String formHtml = mvc.perform(get("/quality/new").with(user("dev").roles("DEVELOPER")))
+            .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        assertThat(formHtml).contains(">规则严重级别</label>");
+        writePreview("form.html", formHtml);
+
+        String detailHtml = mvc.perform(get("/quality/" + id).with(user("dev").roles("DEVELOPER")))
+            .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        assertThat(detailHtml).contains("<th>规则严重级别</th>", ">严重</span>");
+        writePreview("detail.html", detailHtml);
+
+        String runHtml = mvc.perform(get("/quality/runs/" + run2).with(user("dev").roles("DEVELOPER")))
+            .andExpect(status().isOk()).andExpect(content().contentTypeCompatibleWith("text/html"))
+            .andReturn().getResponse().getContentAsString();
+        assertThat(runHtml).contains("<th>规则严重级别</th>", "<th>规则状态</th>", ">严重</span>");
+        writePreview("run.html", runHtml);
+
+        String alertsHtml = mvc.perform(get("/quality/alerts").with(user("dev").roles("DEVELOPER")))
+            .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        assertThat(alertsHtml).contains("<th>质量运行状态</th>", ">异常</span>", ">执行失败</span>");
     }
 
     @Test
@@ -209,6 +300,13 @@ class QualityIntegrationTest {
         Path preview = Path.of("target", "quality-preview");
         Files.createDirectories(preview);
         Files.writeString(preview.resolve(name), html, StandardCharsets.UTF_8);
+    }
+
+    private static MockHttpServletRequestBuilder scanModeForm(String path, String mode) {
+        return post(path).with(user("dev").roles("DEVELOPER")).with(csrf())
+            .param("name", "scan mode").param("tableName", "quality_fixture").param("owner", "dev")
+            .param("scanMode", mode).param("rules[0].name", "non-null code").param("rules[0].type", "NOT_NULL")
+            .param("rules[0].columns", "code").param("rules[0].severity", "CRITICAL");
     }
 
     private static LocalDateTime now() {

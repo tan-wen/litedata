@@ -13,7 +13,7 @@
   </header>
   <div th:replace="~{fragments/messages :: messages}"></div>
   <form th:if="${canEdit}" th:object="${draft}" th:action="${taskId == null ? '/quality' : '/quality/' + taskId}"
-        method="post" data-quality-form><input type="hidden" th:name="${_csrf.parameterName}" th:value="${_csrf.token}"><input
+        method="post" data-quality-form th:attr="data-quality-schema-url=@{/quality/schema}"><input type="hidden" th:name="${_csrf.parameterName}" th:value="${_csrf.token}"><input
     type="hidden" th:field="*{version}">
     <article class="workspace-section mb-5">
       <div class="card-header">任务定义</div>
@@ -27,9 +27,9 @@
             <option value="">Doris 数仓</option>
             <option th:each="source : ${sources}" th:value="${source.id}" th:text="${source.name}"></option>
           </select></div>
-          <div class="md:col-4"><label class="form-label" for="tableName">库表名</label><input class="form-control"
+          <div class="md:col-4"><label class="form-label" for="tableName">数据表</label><input class="form-control"
                                                                                                th:field="*{tableName}"
-                                                                                               required maxlength="64"
+                                                                                               data-quality-picker="table" required maxlength="64"
                                                                                                placeholder="dwd_orders">
           </div>
           <div class="md:col-4"><label class="form-label" for="owner">负责人</label><input class="form-control"
@@ -42,16 +42,35 @@
             class="form-control" th:field="*{cronExpression}" maxlength="100" placeholder="留空则手动运行">
             <div class="form-text">请直接填写 Cron；平台内置调度使用 Asia/Shanghai。</div>
           </div>
-          <div class="md:col-4"><label class="form-label" for="timeColumn">时间字段（可选）</label><input
-            class="form-control" th:field="*{timeColumn}" maxlength="100" placeholder="updated_at">
-            <div class="form-text">仅填写时间字段时，才使用检测窗口。</div>
+          <div class="md:col-4">
+            <label class="form-label" for="scanMode">扫描方式</label>
+            <select class="form-control" id="scanMode" name="scanMode">
+              <option value="FULL" th:selected="${!incrementalScan}">全表扫描</option>
+              <option value="INCREMENTAL" th:selected="${incrementalScan}">增量扫描</option>
+            </select>
           </div>
-          <div class="md:col-2"><label class="form-label" for="windowHours">窗口小时</label><input class="form-control"
-                                                                                                   th:field="*{windowHours}"
-                                                                                                   type="number" min="1"
-                                                                                                   max="8760"></div>
-          <div class="md:col-2"><label class="form-label" for="timeoutSeconds">超时秒数</label><input
-            class="form-control" th:field="*{timeoutSeconds}" type="number" min="1" max="120" required></div>
+          <div class="md:col-4"><label class="form-label" for="timeoutSeconds">超时秒数</label><input
+            class="form-control" th:field="*{timeoutSeconds}" type="number" min="1" max="120" required
+            aria-describedby="timeout-seconds-help">
+            <div class="form-text" id="timeout-seconds-help">每条 SQL 单独计时。</div>
+          </div>
+          <div class="col-12" data-quality-window-fields th:hidden="${!incrementalScan}">
+            <div class="row g-5">
+              <div class="md:col-4">
+                <label class="form-label" for="timeColumn">时间字段</label>
+                <input class="form-control" th:field="*{timeColumn}" data-quality-picker="time" maxlength="64" placeholder="updated_at"
+                       pattern=".*\S.*" th:required="${incrementalScan}" th:disabled="${!incrementalScan}">
+              </div>
+              <div class="md:col-4">
+                <label class="form-label" for="windowHours">窗口小时</label>
+                <input class="form-control" th:field="*{windowHours}" type="number" min="1" max="8760"
+                       th:required="${incrementalScan}" th:disabled="${!incrementalScan}" aria-describedby="window-hours-help">
+                <div class="form-text" id="window-hours-help">按时间字段检查最近指定小时内的数据。</div>
+              </div>
+            </div>
+          </div>
+          <input type="hidden" id="savedWindowHours" name="windowHours" th:value="*{windowHours}"
+                 th:disabled="${incrementalScan}">
         </div>
       </div>
     </article>
@@ -59,8 +78,9 @@
       <div class="card-header d-flex justify-content-between align-items-center">扫描规则
         <button type="button" class="btn-outline theme-primary btn-sm" data-quality-add-rule>添加规则</button>
       </div>
-      <div class="card-body"><p class="fg-2">最多 30 条。计数和比例容忍均未超过才通过；均为 0 表示不容忍。聚合规则失败时按
+      <div class="card-body"><p class="fg-2">最多 30 条。任一项超限即触发，任一项为 0 即要求零异常。聚合规则失败时按
         1 条异常、1 条检测记录。</p>
+        <p class="form-text" id="quality-rule-severity-help">超出容忍阈值时，警告级规则记为“警告”，严重级规则记为“异常”。告警按本次运行的最严重结果生成。关联同步时，警告仍放行，异常或执行失败会阻止发布数据就绪事件。</p>
         <div data-quality-rules>
           <div th:each="rule,stat : *{rules}" class="border rounded p-4 mb-4" data-quality-rule>
             <div class="d-flex justify-content-between gap-3 mb-3"><strong th:text="${'规则 ' + (stat.count)}"></strong>
@@ -79,11 +99,11 @@
               </select></div>
               <div class="md:col-3"><label class="form-label">字段</label><input class="form-control"
                                                                                  th:field="*{rules[__${stat.index}__].columns}"
-                                                                                 maxlength="500"
+                                                                                 data-quality-picker="columns" maxlength="1000"
                                                                                  placeholder="可用逗号分隔多个字段">
               </div>
-              <div class="md:col-3"><label class="form-label">严重级别</label><select class="form-control"
-                                                                                      th:field="*{rules[__${stat.index}__].severity}">
+              <div class="md:col-3"><label class="form-label">规则严重级别</label><select class="form-control"
+                        th:field="*{rules[__${stat.index}__].severity}" aria-describedby="quality-rule-severity-help">
                 <option value="WARNING">警告</option>
                 <option value="CRITICAL">严重</option>
               </select></div>
@@ -99,11 +119,11 @@
               <div class="md:col-3"><label class="form-label">引用表</label><input class="form-control"
                                                                                    th:field="*{rules[__${stat.index}__].referenceTable}"
                                                                                    maxlength="200"
-                                                                                   data-quality-reference="table"></div>
+                                                                                   data-quality-reference="table" data-quality-picker="reference-table"></div>
               <div class="md:col-3"><label class="form-label">引用字段</label><input class="form-control"
                                                                                      th:field="*{rules[__${stat.index}__].referenceColumn}"
                                                                                      maxlength="100"
-                                                                                     data-quality-reference="column">
+                                                                                     data-quality-reference="column" data-quality-picker="reference-column">
               </div>
               <div class="md:col-3"><label class="form-label">容忍异常数</label><input class="form-control"
                                                                                        th:field="*{rules[__${stat.index}__].toleranceCount}"
@@ -142,10 +162,10 @@
                   th:attr="data-hint=${item.hint}"></option>
         </select></div>
         <div class="md:col-3"><label class="form-label">字段</label><input class="form-control"
-                                                                           data-quality-field="columns" maxlength="500"
+                                                                           data-quality-field="columns" data-quality-picker="columns" maxlength="1000"
                                                                            placeholder="可用逗号分隔多个字段"></div>
-        <div class="md:col-3"><label class="form-label">严重级别</label><select class="form-control"
-                                                                                data-quality-field="severity">
+        <div class="md:col-3"><label class="form-label">规则严重级别</label><select class="form-control"
+                  data-quality-field="severity" aria-describedby="quality-rule-severity-help">
           <option value="WARNING">警告</option>
           <option value="CRITICAL">严重</option>
         </select></div>
@@ -161,11 +181,11 @@
         <div class="md:col-3"><label class="form-label">引用表</label><input class="form-control"
                                                                              data-quality-field="referenceTable"
                                                                              maxlength="200"
-                                                                             data-quality-reference="table"></div>
+                                                                               data-quality-reference="table" data-quality-picker="reference-table"></div>
         <div class="md:col-3"><label class="form-label">引用字段</label><input class="form-control"
                                                                                data-quality-field="referenceColumn"
                                                                                maxlength="100"
-                                                                               data-quality-reference="column"></div>
+                                                                               data-quality-reference="column" data-quality-picker="reference-column"></div>
         <div class="md:col-3"><label class="form-label">容忍异常数</label><input class="form-control"
                                                                                  data-quality-field="toleranceCount"
                                                                                  type="number" min="0" value="0"></div>

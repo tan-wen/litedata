@@ -8,7 +8,7 @@ public class QualityRun {
         return statusLabel(status);
     }
 
-    static String statusLabel(String status) {
+    public static String statusLabel(String status) {
         return switch (java.util.Objects.toString(status, "")) {
             case "PASSED" -> "通过";
             case "WARNING" -> "警告";

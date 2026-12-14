@@ -15,6 +15,7 @@ import org.springframework.stereotype.Component;
  */
 @Component
 public class QualityScanner {
+    private static final int METADATA_TIMEOUT_SECONDS = 10;
     private final SourceService sources;
     private final PlatformProperties properties;
     private final JdbcConnections connections;
@@ -27,8 +28,46 @@ public class QualityScanner {
 
     public Connection open(QualityTask task) throws SQLException {
         if (task.getSourceId() != null) return sources.connect(sources.require(task.getSourceId()));
+        return openDoris();
+    }
+
+    private Connection openDoris() throws SQLException {
         var d = properties.doris();
+        if (d == null) throw new IllegalArgumentException("未配置 Doris 连接");
         return connections.open(d.jdbcUrl(), d.username(), d.password());
+    }
+
+    public List<String> schemaNames(Long sourceId, String table) throws SQLException {
+        if (table != null) JdbcConnections.identifier(table);
+        try (Connection connection = openMetadataSource(sourceId)) {
+            if (table != null)
+                return tableColumns(connection, table, METADATA_TIMEOUT_SECONDS).keySet().stream()
+                    .filter(JdbcConnections::isIdentifier).toList();
+
+            var tables = new ArrayList<String>();
+            try (var statement = connection.createStatement()) {
+                statement.setQueryTimeout(METADATA_TIMEOUT_SECONDS);
+                try (var rows = statement.executeQuery("""
+                    SELECT TABLE_NAME FROM information_schema.TABLES
+                    WHERE TABLE_SCHEMA = DATABASE() AND TABLE_TYPE IN ('BASE TABLE', 'VIEW')
+                    ORDER BY TABLE_NAME
+                    """)) {
+                    while (rows.next()) {
+                        String name = rows.getString(1);
+                        if (JdbcConnections.isIdentifier(name)) tables.add(name);
+                    }
+                }
+            }
+            return tables;
+        }
+    }
+
+    private Connection openMetadataSource(Long sourceId) throws SQLException {
+        if (sourceId == null) return openDoris();
+        var source = sources.require(sourceId);
+        if (source.getDatabaseType() != DatabaseType.MYSQL)
+            throw new IllegalArgumentException("数据质量仅支持 MySQL 数据源和 Doris 数仓");
+        return sources.connect(source);
     }
 
     public QualityResult scan(Connection c, QualityTask t, QualityRule r, LocalDateTime now, BigDecimal baseline) throws SQLException {
@@ -152,9 +191,13 @@ public class QualityScanner {
     }
 
     private static PreparedStatement prepare(Connection c, String sql, List<?> params, QualityTask task) throws SQLException {
+        return prepare(c, sql, params, task.getTimeoutSeconds());
+    }
+
+    private static PreparedStatement prepare(Connection c, String sql, List<?> params, int timeoutSeconds) throws SQLException {
         var s = c.prepareStatement(sql);
         try {
-            s.setQueryTimeout(task.getTimeoutSeconds());
+            s.setQueryTimeout(timeoutSeconds);
             s.setMaxRows(1);
             for (int i = 0; i < params.size(); i++) s.setObject(i + 1, params.get(i));
             return s;
@@ -168,13 +211,20 @@ public class QualityScanner {
         return "`" + JdbcConnections.identifier(identifier) + "`";
     }
 
-    private static void verifyColumns(Connection c, QualityTask task, QualityRule rule) throws SQLException {
-        Map<String, Integer> types = new HashMap<>();
-        try (var s = prepare(c, "SELECT * FROM " + quote(task.getTableName()) + " WHERE 1=0", List.of(), task); var rs = s.executeQuery()) {
+    private static Map<String, Integer> tableColumns(Connection c, String table, int timeoutSeconds) throws SQLException {
+        Map<String, Integer> types = new LinkedHashMap<>();
+        try (var s = prepare(c, "SELECT * FROM " + quote(table) + " WHERE 1=0", List.of(), timeoutSeconds); var rs = s.executeQuery()) {
             var metadata = rs.getMetaData();
             for (int i = 1; i <= metadata.getColumnCount(); i++)
-                types.put(metadata.getColumnName(i).toLowerCase(Locale.ROOT), metadata.getColumnType(i));
+                types.put(metadata.getColumnName(i), metadata.getColumnType(i));
         }
+        return types;
+    }
+
+    private static void verifyColumns(Connection c, QualityTask task, QualityRule rule) throws SQLException {
+        Map<String, Integer> types = new HashMap<>();
+        tableColumns(c, task.getTableName(), task.getTimeoutSeconds())
+            .forEach((column, jdbcType) -> types.put(column.toLowerCase(Locale.ROOT), jdbcType));
         if (!task.getTimeColumn().isEmpty()) checkType(types, task.getTimeColumn(), false, true);
         var type = rule.getType();
         if (Set.of(RuleType.ROW_COUNT, RuleType.ROW_COUNT_CHANGE, RuleType.CUSTOM_SQL).contains(type)) return;

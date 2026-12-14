@@ -10,6 +10,8 @@
         existingInput = one('[data-existing-target-input]'), autoSettings = one('[data-auto-settings]'),
         existingPhysical = one('[data-existing-physical]'), autoPreview = one('[data-auto-preview-content]'),
         existingPreview = one('[data-existing-preview]');
+    const fixedTarget = one('[data-fixed-target]'), qualityTask = one('[data-quality-task]'),
+        qualityStatus = one('[data-quality-status]'), qualityOptions = [...qualityTask.options];
     const previewHash = one('[data-preview-hash]'), confirmed = one('[data-preview-confirm]'),
         create = one('[data-create-button]'), bucketsAuto = one('[data-auto-buckets]'),
         buckets = one('[data-fixed-buckets]'), distribution = one('[data-distribution-columns]'),
@@ -121,6 +123,17 @@
         });
         if (unit.selectedOptions[0]?.disabled) unit.value = 'DAY';
     };
+    const refreshQualityTasks = () => {
+        const auto = automatic(), target = (fixedTarget?.value ?? existingInput.value).toLowerCase();
+        const selected = qualityTask.value;
+        const choices = auto ? qualityOptions : qualityOptions.filter(option =>
+            !option.value || (target && option.dataset.qualityTable.toLowerCase() === target));
+        qualityTask.replaceChildren(...choices);
+        qualityTask.value = choices.some(option => option.value === selected) ? selected : '';
+        const message = auto || choices.length > 1 ? '' : target ? '所选 ODS 表暂无可关联的质量任务。' : '请先选择已有 ODS 模型。';
+        qualityStatus.textContent = message;
+        hidden(qualityStatus, !message);
+    };
     const updateMode = () => {
         const auto = automatic();
         hidden(autoTarget, !auto);
@@ -135,6 +148,7 @@
         if (!auto && confirmed) confirmed.checked = false;
         if (autoInput) autoInput.disabled = !auto;
         if (existingInput) existingInput.disabled = auto || modes.length === 0;
+        refreshQualityTasks();
         [bucketsAuto, buckets, distribution, partitionType, partitionColumn].filter(Boolean).forEach(item => item.disabled = !auto);
         if (create) create.textContent = modes.length === 0 ? '保存修改' : auto ? '创建表、登记模型并新建同步任务' : '新建同步任务';
         refreshPartition();
@@ -265,6 +279,7 @@
         invalidate({hidePreview: true});
         updateMode();
     }));
+    existingInput.addEventListener('change', refreshQualityTasks);
     [one('[data-watermark]'), autoInput, existingInput, bucketsAuto, buckets, distribution, partitionType, partitionColumn].filter(Boolean).forEach(item => {
         item.addEventListener('input', invalidate);
         item.addEventListener('change', () => {

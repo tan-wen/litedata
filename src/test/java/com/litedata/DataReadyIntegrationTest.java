@@ -122,11 +122,12 @@ class DataReadyIntegrationTest {
         assertThat(alerts).hasSize(1);
         assertThat(alerts.getFirst().taskName()).isEqualTo("page-quality");
         assertThat(alerts.getFirst().severity()).isEqualTo("WARNING");
-        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get("/quality/alerts")
+        String alertsHtml = mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get("/quality/alerts")
                 .with(org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user("viewer").roles("VIEWER")))
             .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isOk())
             .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.view().name("quality-alerts"))
-            .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.content().string(org.hamcrest.Matchers.containsString("page-warning")));
+            .andReturn().getResponse().getContentAsString();
+        assertThat(alertsHtml).contains("<th>质量运行状态</th>", ">警告</span>", "page-warning");
         mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get("/workflows/" + workflow + "/events")
                 .with(org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user("viewer").roles("VIEWER")))
             .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isOk())
