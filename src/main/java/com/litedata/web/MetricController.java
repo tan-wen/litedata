@@ -4,7 +4,9 @@ import com.litedata.metric.*;
 import jakarta.servlet.http.HttpServletRequest;
 
 import java.security.Principal;
+import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Set;
 
 import org.springframework.stereotype.Controller;
 import org.springframework.ui.Model;
@@ -16,6 +18,7 @@ import org.springframework.web.servlet.mvc.support.RedirectAttributes;
 @Controller
 @RequestMapping("/metrics")
 public class MetricController {
+    private static final Set<String> BASIC_FIELDS = Set.of("code", "name", "type", "subjectArea", "owner", "unit", "description");
     private final MetricService metrics;
     private final MetricLineageService lineage;
 
@@ -63,11 +66,12 @@ public class MetricController {
     }
 
     @GetMapping("/new")
-    String create(@RequestParam(defaultValue = "ATOMIC") String type, Model model) {
+    String create(@RequestParam(defaultValue = "") String type, Model model) {
         var draft = new MetricDefinition();
-        if (metrics.type(type).isEmpty())
+        String selectedType = metrics.type(type);
+        if (!type.isEmpty() && selectedType.isEmpty())
             throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.BAD_REQUEST, "指标类型无效");
-        draft.setType(MetricType.valueOf(type));
+        draft.setType(selectedType.isEmpty() ? null : MetricType.valueOf(selectedType));
         return form(model, draft, null);
     }
 
@@ -110,19 +114,40 @@ public class MetricController {
     }
 
     private String save(Long id, MetricDefinition draft, BindingResult errors, Model model, Principal principal, RedirectAttributes redirect) {
+        if (errors.hasErrors()) {
+            var messages = new LinkedHashMap<String, String>();
+            for (var fieldError : errors.getFieldErrors()) {
+                String field = fieldError.getField();
+                switch (field) {
+                    case "type" -> messages.put(field, "请选择列表中的指标类型");
+                    case "modelId" -> messages.put(field, "请重新选择来源模型");
+                    case "baseMetricId" -> messages.put(field, "请重新选择基础原子指标");
+                    case "windowDays" -> messages.put(field, "请输入 1 到 3660 之间的整数");
+                    case "version" -> model.addAttribute("error", "指标版本无效，请刷新页面后重试");
+                    default -> model.addAttribute("error", "表单包含无法识别的值，请核对后重试");
+                }
+            }
+            return fieldErrors(model, draft, id, messages);
+        }
         try {
-            if (errors.hasErrors())
-                throw new IllegalArgumentException("字段格式有误，请检查类型、来源模型、窗口天数及版本");
             metrics.save(id, draft, principal.getName());
             redirect.addFlashAttribute("success", "指标已保存，口径、依赖版本和 SQL 预览已记录");
             return "redirect:/metrics";
+        } catch (MetricFieldException e) {
+            return fieldErrors(model, draft, id, Map.of(e.field(), e.getMessage()));
         } catch (IllegalArgumentException e) {
             model.addAttribute("error", e.getMessage());
+            model.addAttribute("metricErrorStep", 2);
             return form(model, draft, id);
         } catch (org.springframework.dao.DuplicateKeyException e) {
-            model.addAttribute("error", "指标编码已存在（含已删除指标），请使用其他编码");
-            return form(model, draft, id);
+            return fieldErrors(model, draft, id, Map.of("code", "该编码已被使用（含已删除指标），请输入其他编码"));
         }
+    }
+
+    private String fieldErrors(Model model, MetricDefinition draft, Long id, Map<String, String> messages) {
+        model.addAttribute("metricFieldErrors", messages);
+        model.addAttribute("metricErrorStep", messages.keySet().stream().anyMatch(BASIC_FIELDS::contains) ? 1 : 2);
+        return form(model, draft, id);
     }
 
     @PostMapping("/{id}/archive")

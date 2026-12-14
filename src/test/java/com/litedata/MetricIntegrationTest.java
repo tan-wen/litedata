@@ -178,9 +178,10 @@ class MetricIntegrationTest {
         mvc.perform(post("/metrics").with(user("viewer").roles("VIEWER")).with(csrf())).andExpect(status().isForbidden());
         mvc.perform(post("/metrics").with(user("dev").roles("DEVELOPER"))).andExpect(status().isForbidden());
         mvc.perform(post("/metrics").with(user("dev").roles("DEVELOPER")).with(csrf()).param("code", "kept_code").param("name", ""))
-            .andExpect(status().isOk()).andExpect(model().attributeExists("error")).andExpect(content().string(org.hamcrest.Matchers.containsString("kept_code")));
+            .andExpect(status().isOk()).andExpect(model().attribute("metricFieldErrors", Map.of("name", "请输入指标名称")))
+            .andExpect(content().string(org.hamcrest.Matchers.containsString("kept_code")));
         mvc.perform(post("/metrics").with(user("dev").roles("DEVELOPER")).with(csrf()).param("code", "kept_code").param("name", "keep").param("type", "INVALID"))
-            .andExpect(status().isOk()).andExpect(model().attributeExists("error"));
+            .andExpect(status().isOk()).andExpect(model().attribute("metricFieldErrors", Map.of("type", "请选择列表中的指标类型")));
         for (String path : List.of("/metrics/999", "/metrics/" + id + "/versions/999"))
             mvc.perform(get(path).with(user("dev").roles("DEVELOPER"))).andExpect(status().isNotFound());
         Path preview = Path.of("target", "metric-preview");
@@ -188,6 +189,41 @@ class MetricIntegrationTest {
         Map<String, String> previews = Map.of("list", "/metrics", "atomic", "/metrics/new", "composite", "/metrics/new?type=COMPOSITE", "derived", "/metrics/new?type=DERIVED", "detail", "/metrics/" + composite);
         for (var entry : previews.entrySet())
             Files.writeString(preview.resolve(entry.getKey() + ".html"), mvc.perform(get(entry.getValue()).with(user("dev").roles("DEVELOPER"))).andReturn().getResponse().getContentAsString(), StandardCharsets.UTF_8);
+    }
+
+    @Test
+    void keepsMetricTypeAndInputsWhenCreationReturnsToTheWizard() throws Exception {
+        mvc.perform(get("/metrics/new").with(user("dev").roles("DEVELOPER")))
+            .andExpect(status().isOk())
+            .andExpect(model().attribute("draft", org.hamcrest.Matchers.hasProperty("type", org.hamcrest.Matchers.nullValue())))
+            .andExpect(content().string(org.hamcrest.Matchers.containsString("data-step-count=\"2\"")));
+        mvc.perform(get("/metrics/new").param("type", "DERIVED").with(user("dev").roles("DEVELOPER")))
+            .andExpect(status().isOk())
+            .andExpect(model().attribute("draft", org.hamcrest.Matchers.hasProperty("type", org.hamcrest.Matchers.is(MetricType.DERIVED))));
+        mvc.perform(post("/metrics").with(user("dev").roles("DEVELOPER")).with(csrf())
+                .param("code", "wizard_metric").param("name", "测试指标").param("type", "COMPOSITE")
+                .param("subjectArea", "交易").param("owner", "dev").param("description", "测试口径")
+                .param("formula", "[missing_metric] + 1"))
+            .andExpect(status().isOk()).andExpect(model().attribute("metricFieldErrors", Map.of("formula", "公式引用的指标不存在或已归档：missing_metric")))
+            .andExpect(content().string(org.hamcrest.Matchers.containsString("data-metric-error-step=\"2\"")))
+            .andExpect(content().string(org.hamcrest.Matchers.containsString("id=\"formula-error\">公式引用的指标不存在或已归档：missing_metric")))
+            .andExpect(content().string(org.hamcrest.Matchers.containsString("[missing_metric] + 1")));
+        mvc.perform(post("/metrics").with(user("dev").roles("DEVELOPER")).with(csrf()).param("code", "111"))
+            .andExpect(status().isOk()).andExpect(model().attribute("metricErrorStep", 1))
+            .andExpect(content().string(org.hamcrest.Matchers.containsString("id=\"code-error\">须以英文字母或下划线开头")));
+        mvc.perform(post("/metrics").with(user("dev").roles("DEVELOPER")).with(csrf())
+                .param("code", "wizard_window").param("name", "窗口指标").param("type", "DERIVED").param("windowDays", "1.5"))
+            .andExpect(status().isOk()).andExpect(model().attribute("metricErrorStep", 2))
+            .andExpect(model().attribute("metricFieldErrors", Map.of("windowDays", "请输入 1 到 3660 之间的整数")));
+        metrics.save(null, atomic("amount", "SUM", "amount", "region"), "dev");
+        var compositeForm = post("/metrics").with(user("dev").roles("DEVELOPER")).with(csrf())
+            .param("code", "wizard_metric").param("name", "测试指标").param("type", "COMPOSITE")
+            .param("formula", "[amount] + 1");
+        mvc.perform(compositeForm).andExpect(redirectedUrl("/metrics"));
+        var saved = metrics.require(mapper.byCode("wizard_metric").getId());
+        assertThat(List.of(saved.getSubjectArea(), saved.getOwner(), saved.getUnit(), saved.getDescription())).containsOnly("");
+        mvc.perform(compositeForm).andExpect(status().isOk()).andExpect(model().attribute("metricErrorStep", 1))
+            .andExpect(content().string(org.hamcrest.Matchers.containsString("id=\"code-error\">该编码已被使用")));
     }
 
     @Test

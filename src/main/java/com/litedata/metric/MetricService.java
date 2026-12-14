@@ -1,5 +1,7 @@
 package com.litedata.metric;
 
+import static com.litedata.metric.MetricFieldException.atField;
+
 import com.litedata.model.DataModel;
 import com.litedata.dictionary.DictionaryService;
 import com.litedata.service.QueryPage;
@@ -99,9 +101,10 @@ public class MetricService {
     public long save(Long id, MetricDefinition input, String actor) {
         mapper.lockGraph();
         common(input);
-        input.setSubjectArea(dictionaries.subjectArea(input.getSubjectArea(), id == null ? "" : active(mapper.metric(id)).getSubjectArea(), true));
-        if (id != null) {
-            var current = active(mapper.metric(id));
+        var current = id == null ? null : active(mapper.metric(id));
+        input.setSubjectArea(atField("subjectArea", () -> dictionaries.subjectArea(input.getSubjectArea(),
+            current == null ? "" : current.getSubjectArea(), false)));
+        if (current != null) {
             checkVersion(current, input.getVersion());
             if (!current.getCode().equals(input.getCode()) || current.getType() != input.getType())
                 throw new IllegalArgumentException("指标编码和类型保存后不可更改，请新建指标");
@@ -112,7 +115,7 @@ public class MetricService {
         var upstreams = new ArrayList<MetricDefinition>();
         switch (input.getType()) {
             case ATOMIC -> {
-                var model = model(input.getModelId());
+                var model = atField("modelId", () -> model(input.getModelId()));
                 input.setBaseMetricId(null);
                 input.setFormula("");
                 input.setFilterExpression("");
@@ -122,19 +125,19 @@ public class MetricService {
             }
             case DERIVED -> {
                 if (input.getBaseMetricId() == null)
-                    throw new IllegalArgumentException("请选择一个原子指标作为派生来源");
+                    throw new MetricFieldException("baseMetricId", "请选择一个原子指标作为派生来源");
                 var available = mapper.metric(input.getBaseMetricId());
                 if (available == null || available.isArchived())
-                    throw new IllegalArgumentException("来源原子指标不存在或已归档，请重新选择");
+                    throw new MetricFieldException("baseMetricId", "来源原子指标不存在或已归档，请重新选择");
                 var base = require(input.getBaseMetricId());
-                if (base.getType() != MetricType.ATOMIC) throw new IllegalArgumentException("派生指标只能引用原子指标");
+                if (base.getType() != MetricType.ATOMIC) throw new MetricFieldException("baseMetricId", "请选择原子指标");
                 if (input.getWindowDays() < 1 || input.getWindowDays() > 3660)
-                    throw new IllegalArgumentException("滚动窗口须在 1 到 3660 天之间");
+                    throw new MetricFieldException("windowDays", "请输入 1 到 3660 之间的整数");
                 if (base.getTimeColumn().isBlank())
-                    throw new IllegalArgumentException("原子指标未定义时间字段，无法配置滚动窗口");
-                var model = model(base.getModelId());
+                    throw new MetricFieldException("baseMetricId", "请选择已配置时间字段的原子指标");
+                var model = atField("baseMetricId", () -> model(base.getModelId()));
                 if (!Objects.equals(base.getModelVersion(), model.getVersion()))
-                    throw new IllegalArgumentException("来源模型已变化，请先重新保存原子指标以确认口径");
+                    throw new MetricFieldException("baseMetricId", "来源模型已变化，请先重新保存原子指标以确认口径");
                 input.setModelId(base.getModelId());
                 input.setModelVersion(base.getModelVersion());
                 input.setAggregation(base.getAggregation());
@@ -144,22 +147,23 @@ public class MetricService {
                 input.setFormula("");
                 var columns = new HashSet<String>();
                 model.getFields().forEach(f -> columns.add(f.getName()));
-                String condition = MetricExpressions.filter(input.getFilterExpression(), columns);
+                String condition = atField("filterExpression", () -> MetricExpressions.filter(input.getFilterExpression(), columns));
                 String time = "`" + MetricSql.identifier(base.getTimeColumn()) + "`";
                 String window = time + " >= DATE_SUB(CURRENT_TIMESTAMP, INTERVAL " + input.getWindowDays() + " DAY) AND " + time + " < CURRENT_TIMESTAMP";
-                input.setSqlText(MetricSql.atomic(input, model, window + (condition.isBlank() ? "" : " AND (" + condition + ")")));
+                input.setSqlText(atField("baseMetricId", () -> MetricSql.atomic(input, model,
+                    window + (condition.isBlank() ? "" : " AND (" + condition + ")"))));
                 upstreams.add(base);
             }
             case COMPOSITE -> {
-                for (String code : MetricExpressions.references(input.getFormula())) {
+                for (String code : atField("formula", () -> MetricExpressions.references(input.getFormula()))) {
                     var upstream = mapper.byCode(code);
-                    if (upstream == null) throw new IllegalArgumentException("公式引用的指标不存在或已归档：" + code);
+                    if (upstream == null) throw new MetricFieldException("formula", "公式引用的指标不存在或已归档：" + code);
                     upstreams.add(require(upstream.getId()));
                 }
                 String dimensions = upstreams.getFirst().getDimensions();
                 for (var upstream : upstreams)
                     if (!dimensions.equals(upstream.getDimensions()))
-                        throw new IllegalArgumentException("复合指标的所有上游须有相同的统计维度");
+                        throw new MetricFieldException("formula", "请引用统计维度相同的指标");
                 input.setDimensions(dimensions);
                 input.setModelId(null);
                 input.setModelVersion(null);
@@ -169,7 +173,7 @@ public class MetricService {
                 input.setTimeColumn("");
                 input.setFilterExpression("");
                 input.setWindowDays(7);
-                input.setSqlText(MetricSql.composite(input, upstreams));
+                input.setSqlText(atField("formula", () -> MetricSql.composite(input, upstreams)));
             }
         }
         for (var upstream : upstreams)
@@ -248,27 +252,28 @@ public class MetricService {
     }
 
     private static void common(MetricDefinition metric) {
-        metric.setCode(MetricSql.identifier(metric.getCode()));
-        metric.setName(text(metric.getName(), "指标名称", 100, true));
-        metric.setSubjectArea(text(metric.getSubjectArea(), "主题域", 100, true));
-        metric.setOwner(text(metric.getOwner(), "负责人", 100, true));
-        metric.setUnit(text(metric.getUnit(), "单位", 30, false));
-        metric.setDescription(text(metric.getDescription(), "口径说明", 1000, true));
-        metric.setFilterExpression(text(metric.getFilterExpression(), "筛选条件", 2000, false));
-        metric.setFormula(text(metric.getFormula(), "复合公式", 2000, false));
-        metric.setDimensions(String.join(",", MetricSql.dimensions(metric.getDimensions())));
-        metric.setTimeColumn(text(metric.getTimeColumn(), "时间字段", 64, false));
-        metric.setMeasureColumn(text(metric.getMeasureColumn(), "度量字段", 64, false));
-        if (metric.getType() == null) throw new IllegalArgumentException("请选择指标类型");
+        if (Objects.toString(metric.getCode(), "").isBlank())
+            throw new MetricFieldException("code", "请输入指标编码");
+        metric.setCode(atField("code", () -> MetricSql.identifier(metric.getCode())));
+        metric.setName(text(metric.getName(), "name", "指标名称", 100, true));
+        metric.setOwner(text(metric.getOwner(), "owner", "负责人", 100, false));
+        metric.setUnit(text(metric.getUnit(), "unit", "单位", 30, false));
+        metric.setDescription(text(metric.getDescription(), "description", "口径说明", 1000, false));
+        metric.setFilterExpression(text(metric.getFilterExpression(), "filterExpression", "筛选条件", 2000, false));
+        metric.setFormula(text(metric.getFormula(), "formula", "复合公式", 2000, false));
+        metric.setDimensions(atField("dimensions", () -> String.join(",", MetricSql.dimensions(metric.getDimensions()))));
+        metric.setTimeColumn(text(metric.getTimeColumn(), "timeColumn", "时间字段", 64, false));
+        metric.setMeasureColumn(text(metric.getMeasureColumn(), "measureColumn", "度量字段", 64, false));
+        if (metric.getType() == null) throw new MetricFieldException("type", "请选择指标类型");
         if (metric.getType() == MetricType.ATOMIC && !Set.of("SUM", "COUNT", "COUNT_DISTINCT", "AVG", "MIN", "MAX").contains(Objects.toString(metric.getAggregation(), "")))
-            throw new IllegalArgumentException("不支持的聚合方式");
+            throw new MetricFieldException("aggregation", "请选择列表中的聚合方式");
     }
 
-    private static String text(String input, String label, int limit, boolean required) {
+    private static String text(String input, String field, String label, int limit, boolean required) {
         String value = Objects.toString(input, "").trim();
-        if (required && value.isBlank()) throw new IllegalArgumentException(label + "不能为空");
-        if (value.length() > limit || value.indexOf('\0') >= 0)
-            throw new IllegalArgumentException(label + "过长或包含无效字符");
+        if (required && value.isBlank()) throw new MetricFieldException(field, "请输入" + label);
+        if (value.length() > limit) throw new MetricFieldException(field, label + "最多 " + limit + " 个字符");
+        if (value.indexOf('\0') >= 0) throw new MetricFieldException(field, label + "包含无效字符，请删除后重试");
         return value;
     }
 }
