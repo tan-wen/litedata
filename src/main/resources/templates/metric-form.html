@@ -18,13 +18,13 @@
   <div th:replace="~{fragments/messages :: messages}"></div>
   <form th:if="${canEdit}" th:object="${draft}" th:action="${metricId == null ? '/metrics' : '/metrics/' + metricId}"
         method="post" data-metric-form
-        th:attr="data-metric-error-step=${metricId == null ? metricErrorStep : null}">
+        th:attr="data-metric-error-step=${metricErrorStep}">
     <input type="hidden" th:name="${_csrf.parameterName}" th:value="${_csrf.token}">
     <input type="hidden" th:field="*{version}">
-    <ol th:if="${metricId == null}" class="pipeline-wizard-steps" aria-label="新增指标步骤"
+    <ol class="pipeline-wizard-steps" aria-label="指标配置步骤"
         data-metric-progress data-step-count="2" hidden>
       <li><button type="button" data-wizard-target="1" aria-current="step">
-        <span>1</span>基本信息<small>填写指标定义并选择类型</small>
+        <span>1</span>基本信息<small th:text="${metricId == null ? '填写指标定义并选择类型' : '查看和更新指标信息'}"></small>
       </button></li>
       <li><button type="button" data-wizard-target="2">
         <span>2</span>计算配置<small>配置所选类型的计算口径</small>
@@ -58,7 +58,7 @@
                 <option th:each="item : ${metricTypes}" th:value="${item.name}" th:text="${item.label}"></option>
               </select>
               <input th:if="${metricId != null}" id="type-display" class="form-control" th:value="${draft.type?.label}" readonly>
-              <input th:if="${metricId != null}" type="hidden" th:field="*{type}">
+              <input th:if="${metricId != null}" type="hidden" th:field="*{type}" data-metric-type>
               <div th:replace="~{::fieldFeedback('type')}"></div>
               <div class="form-text">保存后固定。</div>
             </div>
@@ -209,11 +209,14 @@
 
     <div class="d-flex flex-wrap justify-content-between gap-3 mb-5">
       <div class="d-flex flex-wrap gap-3">
-        <button th:if="${metricId == null}" class="btn-outline theme-secondary" type="button" data-metric-back hidden>上一步</button>
+        <button class="btn-outline theme-secondary" type="button" data-metric-back hidden>上一步</button>
         <a class="btn-outline theme-secondary" th:href="${metricId == null ? '/metrics' : '/metrics/' + metricId}">取消</a>
       </div>
-      <button class="btn-solid theme-primary" type="submit" th:hidden="${draft.type == null and metricId == null}"
-              data-metric-submit>保存指标</button>
+      <div class="d-flex flex-wrap gap-3">
+        <button th:if="${metricId != null}" class="btn-outline theme-primary" type="button" data-metric-edit-next hidden>下一步</button>
+        <button class="btn-solid theme-primary" type="submit" th:hidden="${draft.type == null and metricId == null}"
+                data-metric-submit>保存指标</button>
+      </div>
     </div>
   </form>
   <p th:unless="${canEdit}" class="alert theme-info">当前账号仅可查看指标定义。</p>

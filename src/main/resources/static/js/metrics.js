@@ -63,23 +63,12 @@
 
     const progress = form.querySelector('[data-metric-progress]');
     const panels = [...form.querySelectorAll('[data-wizard-step]')];
-    if (!progress) {
-        form.addEventListener('submit', event => {
-            const invalid = validate(panels);
-            if (invalid) {
-                event.preventDefault();
-                invalid.focus();
-            }
-        });
-        focusServerError();
-        return;
-    }
-
     const stepButtons = [...progress.querySelectorAll('[data-wizard-target]')];
     const configurations = [...form.querySelectorAll('[data-metric-section]')];
     const type = form.querySelector('[data-metric-type]');
     const back = form.querySelector('[data-metric-back]');
     const submit = form.querySelector('[data-metric-submit]');
+    const editNext = form.querySelector('[data-metric-edit-next]');
     let currentStep = 1;
 
     function updateConfiguration() {
@@ -98,7 +87,8 @@
             button.classList.toggle('is-complete', index + 1 < step);
         });
         back.hidden = step === 1;
-        submit.textContent = step === panels.length ? '保存指标' : '下一步';
+        if (editNext) editNext.hidden = step === panels.length;
+        else submit.textContent = step === panels.length ? '保存指标' : '下一步';
     }
 
     function validateSteps(throughStep) {
@@ -110,16 +100,17 @@
     }
 
     function navigate(step) {
-        if (step === currentStep || (step > currentStep && !validateSteps(step - 1))) return;
+        if (step === currentStep || (!editNext && step > currentStep && !validateSteps(step - 1))) return;
         showStep(step);
-        panels[step - 1].querySelector('article:not([hidden]) h2').focus();
+        panels[step - 1].querySelector('article:not([hidden]) h2')?.focus();
     }
 
     type.addEventListener('change', updateConfiguration);
     stepButtons.forEach(button => button.addEventListener('click', () => navigate(Number(button.dataset.wizardTarget))));
     back.addEventListener('click', () => navigate(currentStep - 1));
+    editNext?.addEventListener('click', () => navigate(currentStep + 1));
     form.addEventListener('submit', event => {
-        if (currentStep < panels.length) {
+        if (!editNext && currentStep < panels.length) {
             event.preventDefault();
             navigate(currentStep + 1);
         } else if (!validateSteps(panels.length)) {
@@ -129,7 +120,7 @@
 
     updateConfiguration();
     const errorStep = Number(form.dataset.metricErrorStep ?? 1);
-    const invalidBasic = errorStep === 2 && validate([panels[0]]);
+    const invalidBasic = !editNext && errorStep === 2 && validate([panels[0]]);
     showStep(invalidBasic ? 1 : errorStep);
     progress.hidden = false;
     submit.hidden = false;

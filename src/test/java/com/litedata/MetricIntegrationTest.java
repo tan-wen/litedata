@@ -192,7 +192,7 @@ class MetricIntegrationTest {
     }
 
     @Test
-    void keepsMetricTypeAndInputsWhenCreationReturnsToTheWizard() throws Exception {
+    void keepsMetricTypeAndInputsWhenCreateOrEditReturnsToTheWizard() throws Exception {
         mvc.perform(get("/metrics/new").with(user("dev").roles("DEVELOPER")))
             .andExpect(status().isOk())
             .andExpect(model().attribute("draft", org.hamcrest.Matchers.hasProperty("type", org.hamcrest.Matchers.nullValue())))
@@ -224,6 +224,28 @@ class MetricIntegrationTest {
         assertThat(List.of(saved.getSubjectArea(), saved.getOwner(), saved.getUnit(), saved.getDescription())).containsOnly("");
         mvc.perform(compositeForm).andExpect(status().isOk()).andExpect(model().attribute("metricErrorStep", 1))
             .andExpect(content().string(org.hamcrest.Matchers.containsString("id=\"code-error\">该编码已被使用")));
+
+        String editPath = "/metrics/" + saved.getId();
+        String editHtml = mvc.perform(get(editPath + "/edit").with(user("dev").roles("DEVELOPER")))
+            .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        assertThat(editHtml).contains("data-step-count=\"2\"", "data-metric-edit-next", "[amount] + 1");
+        for (int step : List.of(1, 2)) {
+            var invalidEdit = post(editPath).with(user("dev").roles("DEVELOPER")).with(csrf())
+                .param("code", saved.getCode()).param("type", "COMPOSITE").param("version", "1")
+                .param("name", step == 1 ? "" : "修改名称").param("formula", "[missing_metric] + 1")
+                .param("description", "修改口径");
+            String errorHtml = mvc.perform(invalidEdit).andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+            assertThat(errorHtml).contains("data-metric-error-step=\"" + step + "\"", "修改口径", "[missing_metric] + 1");
+        }
+        mvc.perform(post(editPath).with(user("dev").roles("DEVELOPER")).with(csrf())
+                .param("code", saved.getCode()).param("type", "COMPOSITE").param("version", "1")
+                .param("name", "修改名称").param("formula", "[amount] + 2"))
+            .andExpect(redirectedUrl("/metrics"));
+        var updated = metrics.require(saved.getId());
+        assertThat(updated.getName()).isEqualTo("修改名称");
+        assertThat(updated.getFormula()).isEqualTo("[amount] + 2");
+        assertThat(updated.getVersion()).isEqualTo(2);
     }
 
     @Test
