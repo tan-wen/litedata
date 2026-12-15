@@ -2,6 +2,7 @@ package com.litedata.web;
 
 import com.litedata.data.DatabaseType;
 import com.litedata.quality.*;
+import com.litedata.service.QueryPage;
 import com.litedata.store.PlatformMapper;
 import jakarta.servlet.http.HttpServletRequest;
 
@@ -18,6 +19,7 @@ import org.springframework.validation.BindingResult;
 import org.springframework.web.bind.WebDataBinder;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.servlet.mvc.support.RedirectAttributes;
+import org.springframework.web.util.UriComponentsBuilder;
 
 @Controller
 @RequestMapping("/quality")
@@ -89,9 +91,25 @@ public class QualityController {
     }
 
     @GetMapping("/{id}/edit")
-    String edit(@PathVariable long id, Model m) {
+    String edit(@PathVariable long id, @RequestParam Map<String, String> params, Model m) {
         var task = quality.require(id);
+        editNavigation(m, params);
         return form(m, task, id, StringUtils.hasText(task.getTimeColumn()));
+    }
+
+    private void editNavigation(Model model, Map<String, String> params) {
+        if (!"list".equals(params.get("returnTo"))) {
+            model.addAttribute("returnParams", Map.of("returnTo", "detail"));
+            return;
+        }
+        var page = QueryPage.parse(params, 20);
+        String keyword = quality.keyword(params.get("keyword"));
+        var path = UriComponentsBuilder.fromPath("/quality")
+            .queryParam("pageNum", page.pageNum()).queryParam("pageSize", page.pageSize());
+        if (!keyword.isEmpty()) path.queryParam("keyword", "{keyword}");
+        model.addAttribute("listReturnPath", path.encode().buildAndExpand(keyword).toUriString());
+        model.addAttribute("returnParams", Map.of("returnTo", "list", "pageNum", page.pageNum(),
+            "pageSize", page.pageSize(), "keyword", keyword));
     }
 
     @GetMapping("/schema")
@@ -135,6 +153,7 @@ public class QualityController {
     @PostMapping("/{id}")
     String update(@PathVariable long id, @ModelAttribute("draft") QualityTask draft, BindingResult errors,
                   @RequestParam Map<String, String> params, Model m, Principal p, RedirectAttributes r) {
+        editNavigation(m, params);
         return save(id, draft, errors, params, m, p, r);
     }
 
@@ -151,11 +170,18 @@ public class QualityController {
             } else if (scanMode != null) {
                 throw new IllegalArgumentException("请选择有效的扫描方式");
             }
-            if (errors.hasErrors())
+            if (errors.hasErrors()) {
+                m.addAttribute("ruleError", errors.hasFieldErrors() && errors.getFieldErrors().stream()
+                    .allMatch(field -> field.getField().startsWith("rules[")));
                 throw new IllegalArgumentException("表单格式有误，请检查规则类型、数值、数据源和字段配置");
+            }
             quality.save(id, draft, p.getName());
             r.addFlashAttribute("success", "质量任务已保存；修改配置会暂停原有定时调度，请按需重新启用");
-            return "redirect:/quality";
+            if (id != null && "detail".equals(params.get("returnTo"))) return "redirect:/quality/" + id;
+            return "redirect:" + Objects.toString(m.getAttribute("listReturnPath"), "/quality");
+        } catch (QualityValidation.InvalidRuleException e) {
+            m.addAttribute("ruleError", true);
+            m.addAttribute("error", e.getMessage());
         } catch (IllegalArgumentException e) {
             m.addAttribute("error", e.getMessage());
         } catch (org.springframework.dao.DuplicateKeyException e) {

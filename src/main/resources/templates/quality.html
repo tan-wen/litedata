@@ -51,7 +51,7 @@
                       th:text="${task.activeRunId != null ? '运行中' : task.enabled ? '已启用' : '未启用'}"></span></td>
             <td><a class="btn-outline theme-primary btn-sm" th:href="@{/quality/{id}(id=${task.id})}">查看</a> <a
               th:if="${canEdit}" class="btn-link theme-primary btn-sm"
-              th:href="@{/quality/{id}/edit(id=${task.id})}">编辑</a></td>
+              th:href="@{/quality/{id}/edit(id=${task.id},returnTo='list',pageNum=${pageNum},pageSize=${pageSize},keyword=${keyword})}">编辑</a></td>
           </tr>
           <tr th:if="${#lists.isEmpty(tasks)}">
             <td colspan="6" class="text-center fg-2 py-10">暂无质量任务。可从字段完整性、范围或自定义 SQL 开始建立扫描。

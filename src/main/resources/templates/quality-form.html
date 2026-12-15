@@ -3,24 +3,35 @@
       th:replace="~{fragments/layout :: layout(~{::title}, ~{::section})}">
 <head><title>质量任务配置 · LiteData</title></head>
 <body>
-<section>
+<section class="pipeline-wizard">
+  <link rel="stylesheet" th:href="@{/css/pipeline-wizard.css}">
   <header class="page-topbar">
     <div th:replace="~{fragments/workspace :: context}"></div>
     <div class="page-heading"><div class="page-heading-copy"><h1 class="page-title" th:text="${taskId == null ? '新增质量任务' : '编辑质量任务'}"></h1>
-    <p class="page-subtitle mb-0">配置异常扫描规则；保存校验失败时会保留已填写的任务和规则。</p></div>
+    <p class="page-subtitle mb-0">先确定扫描范围和运行方式，再为数据表配置质量规则。</p></div>
     <a th:replace="~{fragments/workspace :: back}"></a>
   </div>
   </header>
   <div th:replace="~{fragments/messages :: messages}"></div>
   <form th:if="${canEdit}" th:object="${draft}" th:action="${taskId == null ? '/quality' : '/quality/' + taskId}"
-        method="post" data-quality-form th:attr="data-quality-schema-url=@{/quality/schema}"><input type="hidden" th:name="${_csrf.parameterName}" th:value="${_csrf.token}"><input
-    type="hidden" th:field="*{version}">
-    <article class="workspace-section mb-5">
-      <div class="card-header">任务定义</div>
+        method="post" data-quality-form th:attr="data-quality-schema-url=@{/quality/schema},data-initial-step=${ruleError == true ? 2 : 1}">
+    <input type="hidden" th:name="${_csrf.parameterName}" th:value="${_csrf.token}">
+    <input type="hidden" th:field="*{version}">
+    <input type="hidden" th:each="entry : ${returnParams}" th:name="${entry.key}" th:value="${entry.value}">
+    <ol class="pipeline-wizard-steps" aria-label="质量任务配置步骤" data-step-count="2" hidden>
+      <li><button type="button" data-wizard-target="1" aria-current="step">
+        <span>1</span>任务基础信息<small>选择数据源和数据表，设置扫描方式与调度</small>
+      </button></li>
+      <li><button type="button" data-wizard-target="2" aria-current="false">
+        <span>2</span>扫描规则<small>选择规则类型和字段，设置严重级别与容忍阈值</small>
+      </button></li>
+    </ol>
+    <article class="workspace-section mb-5" data-wizard-step="1">
+      <h2 class="card-header" tabindex="-1">任务基础信息</h2>
       <div class="card-body">
         <div class="row g-5">
           <div class="md:col-4"><label class="form-label" for="name">任务名称</label><input class="form-control"
-                                                                                            th:field="*{name}" required
+                                                                                            th:field="*{name}" required pattern=".*\S.*"
                                                                                             maxlength="100"></div>
           <div class="md:col-4"><label class="form-label" for="sourceId">数据源</label><select class="form-control"
                                                                                                th:field="*{sourceId}">
@@ -29,11 +40,11 @@
           </select></div>
           <div class="md:col-4"><label class="form-label" for="tableName">数据表</label><input class="form-control"
                                                                                                th:field="*{tableName}"
-                                                                                               data-quality-picker="table" required maxlength="64"
+                                                                                               data-quality-picker="table" required pattern=".*\S.*" maxlength="64"
                                                                                                placeholder="dwd_orders">
           </div>
           <div class="md:col-4"><label class="form-label" for="owner">负责人</label><input class="form-control"
-                                                                                           th:field="*{owner}" required
+                                                                                           th:field="*{owner}" required pattern=".*\S.*"
                                                                                            maxlength="100"></div>
           <div class="md:col-8"><label class="form-label" for="description">说明</label><input class="form-control"
                                                                                                th:field="*{description}"
@@ -74,8 +85,9 @@
         </div>
       </div>
     </article>
-    <article class="workspace-section mb-5">
-      <div class="card-header d-flex justify-content-between align-items-center">扫描规则
+    <article class="workspace-section mb-5" data-wizard-step="2">
+      <div class="card-header d-flex justify-content-between align-items-center">
+        <span role="heading" aria-level="2" tabindex="-1">扫描规则</span>
         <button type="button" class="btn-outline theme-primary btn-sm" data-quality-add-rule>添加规则</button>
       </div>
       <div class="card-body"><p class="fg-2">最多 30 条。任一项超限即触发，任一项为 0 即要求零异常。聚合规则失败时按
@@ -137,11 +149,15 @@
           </div>
         </div>
         <p class="fg-2 mb-0" data-quality-empty th:classappend="${!#lists.isEmpty(draft.rules)} ? ' d-none'">
-          尚未添加规则。</p></div>
+          请至少添加一条扫描规则。</p></div>
     </article>
-    <div class="d-flex gap-3">
+    <div class="d-flex flex-wrap justify-content-between gap-3 mb-5">
+      <div class="d-flex gap-3">
+        <button class="btn-outline theme-secondary" type="button" data-wizard-back hidden>上一步</button>
+        <a class="btn-outline theme-secondary" th:href="@{${pageBack.href}}">取消</a>
+      </div>
+      <button class="btn-solid theme-primary" type="button" data-wizard-next hidden>下一步：扫描规则</button>
       <button class="btn-solid theme-primary" type="submit">保存质量任务</button>
-      <a class="btn-outline theme-secondary" th:href="${taskId == null ? '/quality' : '/quality/' + taskId}">取消</a>
     </div>
   </form>
   <p th:unless="${canEdit}" class="alert theme-info">当前账号仅可查看任务。</p>

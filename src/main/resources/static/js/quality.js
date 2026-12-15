@@ -106,12 +106,13 @@
     let tableRequest;
     const ruleType = rule => rule.querySelector('[data-quality-type]').value;
 
-    const createFieldCombobox = (select, values, setValues) => {
+    const createFieldMenu = (select, values, setValues) => {
+        // Bootstrap 6 alpha's Combobox registers a second Menu on its own toggle.
+        // Bind only Menu and keep the selected values in the form's bound input.
         const wrapper = document.createElement('div');
         wrapper.className = 'position-relative';
         wrapper.innerHTML = `
             <button type="button" class="form-control form-control-caret combobox-toggle pe-5"
-                    data-bs-toggle="combobox" data-bs-multiple="true" data-bs-placeholder="请选择字段"
                     aria-haspopup="listbox" aria-expanded="false">
                 <span class="combobox-value d-block text-truncate"></span>
             </button>
@@ -121,16 +122,29 @@
         const summary = button.firstElementChild;
         let instance;
         let renderedNames, renderedExtras;
-        let summaryText;
-        bootstrapReady.then(({Combobox}) => {
-            if (!wrapper.isConnected) return;
-            instance = Combobox.getOrCreateInstance(button);
-            summary.textContent = summaryText;
+        bootstrapReady.then(({Menu}) => {
+            if (wrapper.isConnected) instance = Menu.getOrCreateInstance(button, {autoClose: 'outside'});
         });
-        button.addEventListener('change.bs.combobox', ({item}) => {
+        button.addEventListener('click', () => instance?.toggle());
+        // Only delegate navigation within the list to Bootstrap. Its Home/End handler
+        // expects the focused element to be inside a menu, which the toggle isn't.
+        button.addEventListener('keydown', event => {
+            if (event.key === 'Escape') instance?.hide();
+            if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+            event.preventDefault();
+            instance?.show();
+            const options = menu.querySelectorAll('button:enabled');
+            options[event.key === 'ArrowDown' ? 0 : options.length - 1]?.focus();
+        });
+        menu.addEventListener('click', event => {
+            const item = event.target.closest('button[data-bs-value]');
+            if (!item || item.disabled) return;
             const chosen = values();
             const value = item.dataset.bsValue;
-            setValues(item.classList.contains('selected') ? [...chosen, value] : chosen.filter(name => name !== value));
+            setValues(chosen.includes(value) ? chosen.filter(name => name !== value) : [...chosen, value]);
+        });
+        menu.addEventListener('keydown', event => {
+            if (event.key === 'Tab') instance?.hide();
         });
 
         return {
@@ -179,8 +193,7 @@
                     if (option.disabled !== disabled) option.disabled = disabled;
                 }
                 const showCount = limit !== 2 && chosen.length > 1;
-                summaryText = showCount ? '已选 ' + chosen.length + ' 个字段' : chosen.join(' → ') || button.dataset.bsPlaceholder;
-                summary.textContent = summaryText;
+                summary.textContent = showCount ? '已选 ' + chosen.length + ' 个字段' : chosen.join(' → ') || '请选择字段';
                 summary.classList.toggle('combobox-placeholder', !chosen.length);
                 button.title = chosen.join('、');
             },
@@ -207,7 +220,7 @@
         let names = [];
         let request;
         let manual = false;
-        let combobox;
+        let fieldMenu;
         let renderedNames, renderedValue, renderedLimit, renderedChoice;
         const limit = () => {
             if (kind !== 'columns') return 1;
@@ -232,9 +245,9 @@
             // Keep the bound input as the single submitted value in either mode.
             input.type = choose ? 'hidden' : 'text';
             input.value = savedValue;
-            if (showMulti && !combobox) combobox = createFieldCombobox(select, values, setValues);
-            combobox?.render(input.id, label, showMulti, names, chosen, count);
-            label.htmlFor = showMulti ? combobox.button.id : showSingle ? select.id : input.id;
+            if (showMulti && !fieldMenu) fieldMenu = createFieldMenu(select, values, setValues);
+            fieldMenu?.render(input.id, label, showMulti, names, chosen, count);
+            label.htmlFor = showMulti ? fieldMenu.button.id : showSingle ? select.id : input.id;
             select.required = showSingle && input.required;
             select.disabled = !showSingle || input.disabled;
             if (names === renderedNames && savedValue === renderedValue && count === renderedLimit && choose === renderedChoice)
@@ -265,11 +278,11 @@
         toggle.addEventListener('click', () => {
             manual = !manual;
             render();
-            (manual ? input : limit() > 1 ? combobox.button : select).focus();
+            (manual ? input : limit() > 1 ? fieldMenu.button : select).focus();
         });
         return {
             dispose() {
-                combobox?.dispose();
+                fieldMenu?.dispose();
             },
             reset() {
                 input.value = '';
@@ -350,6 +363,7 @@
 
     add?.addEventListener('click', () => {
         if (!template || rules.querySelectorAll('[data-quality-rule]').length >= 30) return;
+        window.platformFeedback.clear('quality-empty');
         rules.append(template.content.cloneNode(true));
         rules.querySelector('[data-quality-rule]:last-of-type [data-quality-field="severity"]')?.setAttribute('value', 'CRITICAL');
         const severity = rules.querySelector('[data-quality-rule]:last-of-type [data-quality-field="severity"]');
@@ -373,4 +387,57 @@
     reindex();
     tableRequest = fetchNames();
     refreshPickers();
+
+    const progress = form.querySelector('.pipeline-wizard-steps');
+    const steps = [...progress.querySelectorAll('[data-wizard-target]')];
+    const basics = form.querySelector('[data-wizard-step="1"]');
+    const scanRules = form.querySelector('[data-wizard-step="2"]');
+    const next = form.querySelector('[data-wizard-next]');
+    const back = form.querySelector('[data-wizard-back]');
+    const save = form.querySelector('[type="submit"]');
+
+    const showStep = (step, focus = true) => {
+        basics.hidden = next.hidden = step !== 1;
+        scanRules.hidden = back.hidden = save.hidden = step !== 2;
+        steps.forEach(button => {
+            const target = Number(button.dataset.wizardTarget);
+            button.setAttribute('aria-current', target === step ? 'step' : 'false');
+            button.classList.toggle('is-complete', target < step);
+        });
+        if (focus) {
+            const panel = step === 1 ? basics : scanRules;
+            panel.querySelector('[tabindex="-1"]').focus({preventScroll: true});
+            progress.scrollIntoView({block: 'nearest'});
+        }
+    };
+    const validate = panel => {
+        // Include the current table/field pickers and any dynamically added rules.
+        const invalid = panel.querySelector(':invalid');
+        if (!invalid) return true;
+        if (panel.hidden) showStep(Number(panel.dataset.wizardStep));
+        invalid.reportValidity();
+        return false;
+    };
+    const navigate = step => {
+        if (step === 2 && !validate(basics)) return;
+        showStep(step);
+    };
+    steps.forEach(button => button.addEventListener('click', () => navigate(Number(button.dataset.wizardTarget))));
+    next.addEventListener('click', () => navigate(2));
+    back.addEventListener('click', () => navigate(1));
+    form.noValidate = true;
+    form.addEventListener('submit', event => {
+        if (!basics.hidden) {
+            event.preventDefault();
+            navigate(2);
+        } else if (!validate(basics) || !validate(scanRules)) {
+            event.preventDefault();
+        } else if (!rules.childElementCount) {
+            event.preventDefault();
+            window.platformFeedback.show(empty.textContent.trim(), {key: 'quality-empty'});
+            add.focus();
+        }
+    });
+    showStep(form.dataset.initialStep === '2' && !basics.querySelector(':invalid') ? 2 : 1, false);
+    progress.hidden = false;
 })();

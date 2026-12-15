@@ -12,6 +12,12 @@ import org.springframework.stereotype.Component;
 
 @Component
 public class QualityValidation {
+    public static final class InvalidRuleException extends IllegalArgumentException {
+        private InvalidRuleException(IllegalArgumentException cause) {
+            super(cause.getMessage(), cause);
+        }
+    }
+
     public static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
     private final QueryPolicy policy;
 
@@ -37,6 +43,14 @@ public class QualityValidation {
                 fail("Cron 格式无效，使用6段 Spring Cron（秒 分 时 日 月 周）");
             }
         }
+        try {
+            validateRules(t);
+        } catch (IllegalArgumentException e) {
+            throw new InvalidRuleException(e);
+        }
+    }
+
+    private void validateRules(QualityTask t) {
         if (t.getRules() == null || t.getRules().isEmpty() || t.getRules().size() > 30) fail("每个任务需要1到30条规则");
         Set<String> names = new HashSet<>();
         for (var r : t.getRules()) {

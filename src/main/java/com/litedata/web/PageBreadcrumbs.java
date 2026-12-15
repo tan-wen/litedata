@@ -75,8 +75,12 @@ public final class PageBreadcrumbs {
                 items.add(current(model.get("resourceId") == null ? "创建数据服务" : "编辑数据服务"));
             }
             case "metric-form" -> form(items, model, "metrics", "metricId", "name", "新增指标", "编辑指标", false);
-            case "quality-form" ->
-                form(items, model, "quality", "taskId", "name", "新增质量任务", "编辑质量任务", false);
+            case "quality-form" -> {
+                if (model.get("listReturnPath") instanceof String path) {
+                    items.add(link("数据质量", path));
+                    items.add(current("编辑质量任务"));
+                } else form(items, model, "quality", "taskId", "name", "新增质量任务", "编辑质量任务", false);
+            }
             case "user-form" -> form(items, model, "users", "resourceId", "username", "新增账号", "编辑账号", true);
             case "api-key-form" -> page(items, "api-keys", "创建 API Key");
             case "api-key-created" -> page(items, "api-keys", "API Key 已创建");

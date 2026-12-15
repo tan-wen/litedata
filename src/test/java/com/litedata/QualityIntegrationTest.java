@@ -118,7 +118,11 @@ class QualityIntegrationTest {
             String html = mvc.perform(get(path).with(developer)).andExpect(status().isOk())
                 .andReturn().getResponse().getContentAsString();
             assertThat(html).contains("data-quality-schema-url=\"/quality/schema\"", "任一项超限即触发，任一项为 0 即要求零异常",
-                "质量 MySQL").doesNotContain("非质量数据源");
+                "质量 MySQL", "data-initial-step=\"1\"", "data-step-count=\"2\"").doesNotContain("非质量数据源")
+                .containsSubsequence("data-wizard-target=\"1\"", "任务基础信息", "data-wizard-target=\"2\"", "扫描规则",
+                    "data-wizard-step=\"1\"", "name=\"name\"", "name=\"tableName\"", "name=\"scanMode\"",
+                    "name=\"timeColumn\"", "data-wizard-step=\"2\"", "data-quality-add-rule", "name=\"rules[0].name\"",
+                    "name=\"rules[0].columns\"", "data-wizard-back", "data-wizard-next", "保存质量任务");
             if (path.endsWith("/edit")) assertThat(html).contains("value=\"quality_fixture\"", "value=\"id,code\"");
         }
     }
@@ -159,6 +163,42 @@ class QualityIntegrationTest {
         mvc.perform(post("/quality/" + id + "/run").param("version", "2").with(user("dev").roles("DEVELOPER"))).andExpect(status().isForbidden());
         mvc.perform(post("/quality").with(user("dev").roles("DEVELOPER")).with(csrf()).param("name", "").param("tableName", "quality_fixture").param("owner", "dev"))
             .andExpect(status().isOk()).andExpect(content().string(org.hamcrest.Matchers.containsString("任务名称不能为空")));
+    }
+
+    @Test
+    void qualityWizardRestoresTheFailedStepAndEditOrigin() throws Exception {
+        var developer = user("dev").roles("DEVELOPER");
+        var invalidBasics = mvc.perform(scanModeForm("/quality", "FULL").param("cronExpression", "bad-cron"))
+            .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        assertThat(invalidBasics).contains("data-initial-step=\"1\"", "value=\"bad-cron\"", "value=\"non-null code\"");
+
+        mvc.perform(scanModeForm("/quality", "FULL").param("rules[0].toleranceCount", "bad-number"))
+            .andExpect(status().isOk()).andExpect(model().attribute("ruleError", true));
+
+        long id = service.save(null, task("scan mode", List.of(rule("nonnull", RuleType.NOT_NULL, "code", "", ""))), "dev");
+        String path = "/quality/" + id;
+        String listPath = "/quality?pageNum=2&pageSize=10&keyword=scan%20%26%20mode";
+        var edit = mvc.perform(get(path + "/edit").with(developer).param("returnTo", "list")
+                .param("pageNum", "2").param("pageSize", "10").param("keyword", "scan & mode"))
+            .andExpect(status().isOk()).andExpect(model().attribute("listReturnPath", listPath))
+            .andReturn().getResponse().getContentAsString();
+        assertThat(edit).contains("href=\"" + listPath.replace("&", "&amp;") + "\">取消", "name=\"returnTo\" value=\"list\"");
+
+        var invalidRule = mvc.perform(scanModeForm(path, "FULL").param("version", "1").param("returnTo", "list")
+                .param("pageNum", "2").param("pageSize", "10").param("keyword", "scan & mode")
+                .param("rules[1].name", "non-null code").param("rules[1].type", "NOT_NULL").param("rules[1].columns", "amount"))
+            .andExpect(status().isOk()).andExpect(model().attribute("listReturnPath", listPath))
+            .andReturn().getResponse().getContentAsString();
+        assertThat(invalidRule).contains("data-initial-step=\"2\"", "同一任务的规则名称不能重复",
+            "value=\"scan mode\"", "name=\"rules[1].columns\"", "value=\"amount\"");
+        mvc.perform(scanModeForm(path, "FULL").param("version", "1").param("returnTo", "list")
+                .param("pageNum", "2").param("pageSize", "10").param("keyword", "scan & mode"))
+            .andExpect(redirectedUrl(listPath));
+
+        mvc.perform(get(path + "/edit").with(developer))
+            .andExpect(content().string(org.hamcrest.Matchers.containsString("name=\"returnTo\" value=\"detail\"")));
+        mvc.perform(scanModeForm(path, "FULL").param("version", "2").param("returnTo", "detail"))
+            .andExpect(redirectedUrl(path));
     }
 
     @Test
