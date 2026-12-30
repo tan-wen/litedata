@@ -1,0 +1,237 @@
+name: litedata-minimal
+
+x-service: &service
+  restart: unless-stopped
+  stop_grace_period: 90s
+  logging:
+    driver: json-file
+    options: {max-size: 20m, max-file: '3'}
+
+x-engine: &engine
+  image: litedata/minimal-standalone:3.4.0-v2
+  pull_policy: never
+
+# The FE persists both addresses. Change the /24 prefix only before first boot.
+x-nodes: &nodes
+  DORIS_FE_IP: &fe-ip ${DORIS_NET_PREFIX:-172.29.81}.10
+  DORIS_BE_IP: &be-ip ${DORIS_NET_PREFIX:-172.29.81}.11
+
+x-doris: &doris
+  <<: *service
+  image: apache/doris:all-in-one-4.1.3
+  entrypoint: [/usr/bin/tini, --, bash, /opt/start-doris.sh]
+  ulimits:
+    nofile: {soft: 1000000, hard: 1000000}
+
+services:
+  prepare:
+    <<: *engine
+    build: ./config/engine
+    cpus: 1
+    mem_limit: 256m
+    network_mode: none
+    environment: *nodes
+    command: [python3, /opt/platform/bin/init.py, prepare]
+    volumes:
+      - ./data:/state:ro
+      - ./data/secrets:/opt/platform/runtime
+      - ./log:/host-log
+
+  mysql:
+    <<: *service
+    image: mysql:8.4.11
+    cpus: 1
+    mem_limit: 3g
+    entrypoint: [bash, -ec, 'bash /opt/log-maintenance.sh mysql & exec docker-entrypoint.sh mysqld "$$@"', --]
+    command:
+      - --log-error=/var/log/mysql/error.log
+      - --innodb-buffer-pool-size=1536M
+      - --innodb-buffer-pool-instances=1
+      - --innodb-redo-log-capacity=512M
+      - --innodb-flush-log-at-trx-commit=1
+      - --sync-binlog=1
+      - --binlog-expire-logs-seconds=604800
+      - --max-connections=100
+    environment:
+      TZ: Asia/Shanghai
+      MYSQL_ROOT_HOST: localhost
+      MYSQL_ROOT_PASSWORD_FILE: /run/keys/MYSQL_ROOT_PASSWORD
+      MYSQL_DATABASE: platform
+      MYSQL_USER: platform_app
+      MYSQL_PASSWORD_FILE: /run/keys/PLATFORM_DB_PASSWORD
+    volumes:
+      - ./data/mysql:/var/lib/mysql
+      - ./log/mysql:/var/log/mysql
+      - ./config/log-maintenance.sh:/opt/log-maintenance.sh:ro
+      - ./data/secrets/mysql:/run/keys:ro
+      - ./config/mysql/generated:/opt/platform:ro
+      - ./config/mysql/init.sh:/docker-entrypoint-initdb.d/01-init.sh:ro
+    depends_on:
+      prepare: {condition: service_completed_successfully}
+    healthcheck:
+      test: [CMD-SHELL, 'MYSQL_PWD="$$(cat /run/keys/DOLPHINSCHEDULER_DB_PASSWORD)" mysql -h127.0.0.1 -uscheduler dolphinscheduler -e "SELECT 1 FROM t_ds_version LIMIT 1" >/dev/null']
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 60s
+
+  doris-fe:
+    <<: *doris
+    command: [fe]
+    cpus: 2
+    mem_limit: 3g
+    environment:
+      TZ: Asia/Shanghai
+      FE_HEAP: 2048m
+    networks:
+      default: {ipv4_address: *fe-ip}
+    volumes:
+      - ./config/doris.sh:/opt/start-doris.sh:ro
+      - ./config/fe.conf:/opt/litedata/doris.conf:ro
+      - ./config/log-maintenance.sh:/opt/log-maintenance.sh:ro
+      - ./log/doris/fe:/opt/apache-doris/fe/log
+      - ./data/secrets/doris:/run/keys:ro
+      - ./data/doris/fe:/opt/apache-doris/fe/doris-meta
+    depends_on:
+      prepare: {condition: service_completed_successfully}
+    healthcheck:
+      test: [CMD-SHELL, 'MYSQL_PWD="$$(cat /run/keys/root)" mysql --connect-timeout=3 -h127.0.0.1 -P9030 -uroot -e "SHOW FRONTENDS" >/dev/null']
+      interval: 5s
+      timeout: 5s
+      retries: 40
+      start_period: 60s
+
+  doris-be:
+    <<: *doris
+    command: [be]
+    cpus: 4
+    mem_limit: 11g
+    environment:
+      TZ: Asia/Shanghai
+      BE_HEAP: 512m
+    networks:
+      default: {ipv4_address: *be-ip}
+    volumes:
+      - ./config/doris.sh:/opt/start-doris.sh:ro
+      - ./config/be.conf:/opt/litedata/doris.conf:ro
+      - ./config/log-maintenance.sh:/opt/log-maintenance.sh:ro
+      - ./log/doris/be:/opt/apache-doris/be/log
+      - ./data/doris/be:/opt/apache-doris/be/storage
+    depends_on:
+      doris-fe: {condition: service_healthy}
+    healthcheck:
+      test: [CMD, curl, -fsS, http://127.0.0.1:8040/api/health]
+      interval: 5s
+      timeout: 5s
+      retries: 40
+      start_period: 60s
+
+  dolphinscheduler:
+    <<: [*service, *engine]
+    init: true
+    cpus: 3
+    mem_limit: 6g
+    command:
+      - bash
+      - -ec
+      - |
+        while IFS= read -r item; do export "$$item"; done < /run/keys/worker.env
+        bash /opt/log-maintenance.sh dolphinscheduler &
+        exec bash /opt/platform/bin/start_worker.sh
+    environment:
+      TZ: Asia/Shanghai
+      # Keep JVM cgroup support. The upstream DOCKER flag disables it in start.sh.
+      DOCKER: 'false'
+      JAVA_OPTS: >-
+        -Xms512m -Xmx2g -XX:+UseG1GC -XX:ActiveProcessorCount=3 -DDOCKER=true
+        -Dworker.physical-task-config.task-executor-thread-size=2
+        -Dmaster.server-load-protection.max-concurrent-workflow-instances=8
+      SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE: '12'
+      SPRING_DATASOURCE_HIKARI_MINIMUM_IDLE: '2'
+      DATABASE: mysql
+      SPRING_PROFILES_ACTIVE: mysql
+      SPRING_SQL_INIT_MODE: never
+      SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/dolphinscheduler?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC
+      SPRING_DATASOURCE_USERNAME: scheduler
+      PLATFORM_URL: http://platform:8080
+      DORIS_WRITER_JDBC_URL: jdbc:mysql://doris-fe:9030/warehouse
+      DORIS_LOAD_URL: doris-fe:8030
+      DORIS_WRITER_USER: platform_writer
+      DATAX_CHANNELS: '2'
+    networks:
+      default: {aliases: [scheduler-api]}
+    volumes:
+      - ./data/secrets/scheduler:/run/keys:ro
+      - type: bind
+        source: ./config/engine/generated/run_sql_task.py
+        target: /opt/platform/bin/run_sql_task.py
+        read_only: true
+        bind: {create_host_path: false}
+      - ./data/scheduler/work:/tmp/dolphinscheduler
+      - ./log/dolphinscheduler:/opt/dolphinscheduler/logs
+      - ./config/log-maintenance.sh:/opt/log-maintenance.sh:ro
+      - ./data/scheduler/resources:/dolphinscheduler
+    depends_on:
+      mysql: {condition: service_healthy}
+    healthcheck:
+      test: [CMD, curl, -fsS, http://127.0.0.1:12345/dolphinscheduler/actuator/health]
+      interval: 5s
+      timeout: 5s
+      retries: 40
+      start_period: 60s
+
+  engine-init:
+    <<: *engine
+    cpus: 1
+    mem_limit: 256m
+    command: [python3, /opt/platform/bin/init.py, initialize]
+    environment:
+      <<: *nodes
+      TZ: Asia/Shanghai
+    volumes:
+      - ./data/secrets:/opt/platform/runtime
+    depends_on:
+      doris-fe: {condition: service_healthy}
+      doris-be: {condition: service_started}
+      dolphinscheduler: {condition: service_healthy}
+
+  platform:
+    <<: *service
+    image: eclipse-temurin:25-jre
+    cpus: 2
+    mem_limit: 2g
+    user: '10001:10001'
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs: ['/tmp:size=256m,mode=1777']
+    working_dir: /opt/platform
+    command: [java, -jar, litedata.jar]
+    environment:
+      TZ: Asia/Shanghai
+      JAVA_TOOL_OPTIONS: -Xms512m -Xmx1g -XX:+UseG1GC -XX:ActiveProcessorCount=2 -Duser.timezone=Asia/Shanghai
+    ports: ['${PLATFORM_BIND:-127.0.0.1}:${PLATFORM_PORT:-18080}:8080']
+    volumes:
+      - ./litedata.jar:/opt/platform/litedata.jar:ro
+      - ./log/platform:/opt/platform/log
+      - ./config/application.yml:/opt/platform/config/application.yml:ro
+      - ./data/secrets/platform:/run/keys:ro
+    depends_on:
+      engine-init: {condition: service_completed_successfully}
+      mysql: {condition: service_healthy}
+      doris-fe: {condition: service_healthy}
+      doris-be: {condition: service_healthy}
+      dolphinscheduler: {condition: service_healthy}
+    healthcheck:
+      test: [CMD-SHELL, 'bash -c "exec 3<>/dev/tcp/127.0.0.1/8080; printf ''GET /actuator/health HTTP/1.0\r\nHost: localhost\r\n\r\n'' >&3; cat <&3" | grep -q ''"status":"UP"''']
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 60s
+
+networks:
+  default:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: ${DORIS_NET_PREFIX:-172.29.81}.0/24

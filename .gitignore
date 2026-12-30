@@ -8,6 +8,14 @@
 *.iml
 /deploy/generated/
 /deploy/runtime/
+/deploy/minimal/data/*
+!/deploy/minimal/data/.gitkeep
+/deploy/minimal/log/*
+!/deploy/minimal/log/.gitkeep
+/deploy/minimal/litedata.jar
+/deploy/minimal/.env*
+/deploy/minimal/config/engine/generated/
+/deploy/minimal/config/mysql/generated/
 /deploy/production/.env
 /deploy/production/.env.tmp
 /deploy/production/data/

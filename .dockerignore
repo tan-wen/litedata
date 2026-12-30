@@ -5,6 +5,7 @@
 target
 output
 deploy/runtime
+deploy/minimal
 *.xlsx
 *.ndjson
 
