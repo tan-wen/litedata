@@ -19,13 +19,17 @@ PASSWORD = "doris-password-secret"
 
 def load_runner():
     """Load a fresh runner with only its two external imports stubbed."""
-    class OperationalError(Exception):
+    class MySQLError(Exception):
         pass
 
-    class InterfaceError(Exception):
+    class OperationalError(MySQLError):
+        pass
+
+    class InterfaceError(MySQLError):
         pass
 
     pymysql = types.ModuleType("pymysql")
+    pymysql.MySQLError = MySQLError
     pymysql.err = types.SimpleNamespace(OperationalError=OperationalError, InterfaceError=InterfaceError)
     pymysql.connect = Mock()
     pipeline = types.ModuleType("run_pipeline")
@@ -131,6 +135,8 @@ class SqlTaskRunnerTest(unittest.TestCase):
         self.assertEqual(1, self.runner.platform_request.call_count)
         sleep.assert_not_called()
         self.pymysql.connect.assert_not_called()
+        self.assertIn('领取任务', error.getvalue())
+        self.assertIn('HTTP 409', error.getvalue())
         self.assert_safe(error.getvalue())
 
     def test_network_uncertainty_for_2006_and_2013_keeps_lock(self):
@@ -148,6 +154,68 @@ class SqlTaskRunnerTest(unittest.TestCase):
                 self.assertEqual(1, runner.platform_request.call_count)
                 self.assertIn("outcome uncertain", error.getvalue())
                 self.assert_safe(error.getvalue())
+
+    def test_strict_mode_names_column_and_type_without_echoing_source_or_url(self):
+        _, cursor = self.successful_connection()
+        detail = ('errCode = 2, detailMessage = Insert has filtered data in strict mode. '
+                  'Reason: column_name[id], null value for not null column, type=BIGINT. '
+                  f'Src line: {SECRET_SQL}. url: http://internal/{PASSWORD}\n{SECRET_RESPONSE}')
+        cursor.execute.side_effect = [None, None, self.pymysql.err.OperationalError(1105, detail)]
+        self.runner.platform_request.side_effect = [(200, {'runId': 17, 'sql': SECRET_SQL, 'targetTable': 'orders'}), (200, {})]
+        with contextlib.redirect_stderr(io.StringIO()) as output:
+            self.assertEqual(1, self.runner.main(self.arguments()))
+        message = output.getvalue()
+        for text in ('任务 8', '运行 17', '执行 SQL', 'Doris 1105', '字段 id', 'BIGINT', 'NULL', '类型转换'):
+            self.assertIn(text, message)
+        self.assertEqual(1, len(message.splitlines()))
+        self.assert_safe(message, 'http://internal')
+        self.assertEqual({'success': False}, self.runner.platform_request.call_args.args[1])
+
+    def test_untrusted_error_fragments_are_never_echoed(self):
+        for detail in ('column_name[bad-name], null value for not null column',
+                       'Src line: column_name[private_value], null value for not null column',
+                       'url: http://internal/column_name[private_value], null value for not null column',
+                       '\ncolumn_name[private_value], null value for not null column'):
+            message = self.runner.doris_hint(1105, 'Insert has filtered data in strict mode. ' + detail)
+            self.assertNotIn('bad-name', message)
+            self.assertNotIn('private_value', message)
+        for code, detail, hint in [(1054, '', '字段不存在'), (1064, '', '语法错误'), (1136, '', '列数'),
+                                   (1146, '', '表不存在'), (1406, '', '字节长度'), (1105, 'timeout', '超时'),
+                                   (1105, 'Insert has filtered data in strict mode', '严格模式'), (9999, '', '审计日志')]:
+            message = self.runner.doris_hint(code, detail + ' ' + SECRET_SQL)
+            self.assertIn(hint, message)
+            self.assert_safe(message)
+
+    def test_connection_and_session_failures_are_distinguishable(self):
+        for stage, code, hint in [('连接 Doris', 1045, '认证失败'), ('设置 Doris 会话', 1142, '权限')]:
+            with self.subTest(stage=stage):
+                runner, pymysql = load_runner()
+                failure = pymysql.MySQLError(code, PASSWORD)
+                connection = MagicMock()
+                if code == 1045:
+                    pymysql.connect.side_effect = failure
+                else:
+                    pymysql.connect.return_value = connection
+                    connection.cursor.return_value.__enter__.return_value.execute.side_effect = failure
+                runner.platform_request.side_effect = [(200, {'runId': 17, 'sql': SECRET_SQL, 'targetTable': 'orders'}), (200, {})]
+                with contextlib.redirect_stderr(io.StringIO()) as output:
+                    self.assertEqual(1, runner.main(self.arguments()))
+                self.assertIn(stage, output.getvalue())
+                self.assertIn(hint, output.getvalue())
+                self.assert_safe(output.getvalue())
+
+    def test_successful_sql_with_failed_callback_never_reports_sql_failure(self):
+        self.successful_connection()
+        failure = RuntimeError(SECRET_RESPONSE)
+        failure.__cause__ = HTTPError('http://platform/internal', 503, PASSWORD, None, None)
+        self.runner.platform_request.side_effect = [(200, {'runId': 17, 'sql': SECRET_SQL, 'targetTable': 'orders'}),
+                                                    failure, failure, failure]
+        with patch.object(self.runner.time, 'sleep'), contextlib.redirect_stderr(io.StringIO()) as output:
+            self.assertEqual(1, self.runner.main(self.arguments()))
+        self.assertIn('SQL 已执行成功', output.getvalue())
+        self.assertIn('HTTP 503', output.getvalue())
+        self.assertNotIn('SQL 执行失败', output.getvalue())
+        self.assert_safe(output.getvalue())
 
     def test_regular_sql_failure_finishes_false_without_leaking_details(self):
         connection = MagicMock()
