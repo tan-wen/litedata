@@ -1,0 +1,14 @@
+services:
+  mysql:
+    ports:
+      - "127.0.0.1:${MYSQL_PORT:-13306}:3306"
+  doris-fe:
+    ports:
+      - "127.0.0.1:${DORIS_FE_MYSQL_PORT:-9030}:9030"
+      - "127.0.0.1:${DORIS_FE_HTTP_PORT:-8030}:8030"
+  doris-be:
+    ports:
+      - "127.0.0.1:${DORIS_BE_HTTP_PORT:-8040}:8040"
+  dolphinscheduler:
+    ports:
+      - "127.0.0.1:${DOLPHINSCHEDULER_PORT:-12345}:12345"

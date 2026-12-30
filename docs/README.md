@@ -6,6 +6,7 @@
 | --- | --- |
 | 首次操作、图文步骤 | [操作手册](user-manual.md)（截图为历史界面，当前流程以模块说明为准） |
 | 开发部署、引擎版本、增量语义、故障恢复及验收 | [引擎运行说明](engine-runbook.md) |
+| 单机最小部署、首次自动初始化 | [最小部署](../deploy/minimal/README.md) |
 | 生产安装、打包、备份恢复 | [生产部署](../deploy/production/README.md) |
 | 多数据库接入、自动 ODS | [数据源](data-sources.md) |
 | 模型、DDL、分桶及分区 | [数据建模](modeling.md)、[公共维度](dimension-models.md) |
